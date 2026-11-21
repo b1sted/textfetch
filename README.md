@@ -7,10 +7,13 @@
 </p>
 <p align="center">
     <a href="https://github.com/b1sted/textfetch/actions/workflows/tests.yml">
-        <img src="https://img.shields.io/github/actions/workflow/status/b1sted/textfetch/tests.yml?style=flat-square&label=CI" alt="CI Status">
+        <img src="https://img.shields.io/github/actions/workflow/status/b1sted/textfetch/tests.yml?style=flat-square&label=Tests%20and%20Linters" alt="CI Status">
     </a>
     <a href="https://github.com/b1sted/textfetch/releases/latest">
         <img src="https://img.shields.io/github/v/release/b1sted/textfetch?style=flat-square&label=Release" alt="Release Version">
+    </a>
+    <a href="https://packages.basted.dev/#repositories">
+      <img src="https://img.shields.io/badge/Repo-basted_packages-3B82F6?style=flat-square" alt="basted packages">
     </a>
     <a href="https://github.com/b1sted/homebrew-tap">
         <img src="https://img.shields.io/badge/Homebrew-b1sted%2Ftap-FBB040?style=flat-square&logo=homebrew&logoColor=white" alt="Homebrew Tap">
@@ -54,26 +57,26 @@ A minimal, fast system information tool with no third-party dependencies. Design
 A typical Linux run:
 
 ```text
-user@host
----------
+basted@RyzenAT
+--------------
 OS: Arch Linux x86_64
-Device: Example Laptop
-Kernel: 6.12.1-arch1-1
-Uptime: 3 days, 00:28:03
-Processes: 2644 (7890 threads)
-Shell: bash 5.2.37
+Device: Lenovo ThinkBook 14 G5+ APO 21J1
+Kernel: 7.2.14-arch1-1
+Uptime: 2 days, 07:01:52
+Processes: 566 (2645 threads)
+Shell: zsh 5.9.2
 Locale: en_US.UTF-8
 CPU: AMD Ryzen 7 7840H (8C / 16T) @ 3.801 GHz
 GPU: Advanced Micro Devices, Inc. [AMD/ATI] Phoenix1 [0x15BF]
-RAM: 11.48 GiB / 27.09 GiB (42%)
-Swap: 0.14 GiB / 32.00 GiB (0%)
-Disk (/): 136.98 GiB / 240.00 GiB (57%) [btrfs]
+RAM: 12.00 GiB / 27.09 GiB (44%)
+Swap: 0.11 GiB / 32.00 GiB (0%)
+Disk (/): 147.42 GiB / 240.00 GiB (61%) [btrfs]
 Battery (L21M4PD6): 100% (Full, Health: Good)
 ```
 
 | Field | Description |
 | --- | --- |
-| `user@host` | Current username and hostname. |
+| `basted@RyzenAT` | Current username and hostname. |
 | `OS` | Distribution or operating system, version, and machine architecture. |
 | `Device` | System or device model. Omitted when the platform exposes no model name. |
 | `Kernel` | Kernel release string. |
@@ -123,6 +126,8 @@ Linux battery health is an estimate based on the capacity counters exposed by th
 
 ## Installation
 
+The easiest way to install and keep `textfetch` up to date is via the [basted packages repositories](https://packages.basted.dev/#repositories) or Homebrew. Standalone packages and archives are also attached to every [GitHub Release](https://github.com/b1sted/textfetch/releases).
+
 ### Homebrew (macOS & Linux)
 
 ```bash
@@ -131,9 +136,63 @@ brew install b1sted/tap/textfetch
 
 The tap tracks the latest stable release and builds it from source for the current platform.
 
-### Linux packages
+### Linux repositories (`apt`, `dnf`, `pacman`)
 
-Native packages for `amd64`, `arm64`, `armv7`, and `riscv64` are attached to every [GitHub Release](https://github.com/b1sted/textfetch/releases). Download the package for your distribution and install it locally:
+All Linux repositories carry native builds for `amd64`, `arm64`, `armv7`, and `riscv64`, signed with the repository key (`packages.basted.dev/gpg.key`).
+
+#### Debian / Ubuntu (`apt`)
+
+Supports Debian 12+, Ubuntu 22.04+, and compatible derivatives:
+
+```bash
+curl -fsSL https://packages.basted.dev/gpg.key \
+  | sudo gpg --yes --dearmor -o /usr/share/keyrings/basted.gpg
+
+echo "deb [signed-by=/usr/share/keyrings/basted.gpg] \
+https://packages.basted.dev/apt stable main" \
+  | sudo tee /etc/apt/sources.list.d/basted.list
+
+sudo apt update
+sudo apt install textfetch
+```
+
+#### Fedora / RHEL (`dnf`)
+
+Supports Fedora, RHEL 9+, and compatible rebuilds:
+
+```bash
+sudo tee /etc/yum.repos.d/basted.repo >/dev/null <<'EOF'
+[basted]
+name=basted packages
+baseurl=https://packages.basted.dev/rpm
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://packages.basted.dev/gpg.key
+EOF
+
+sudo dnf install textfetch
+```
+
+#### Arch Linux (`pacman`)
+
+```bash
+curl -fsSL https://packages.basted.dev/gpg.key \
+  | sudo pacman-key --add -
+sudo pacman-key --lsign-key 3DFD8F2C2444ED194636CED66F19EE24A4124218
+
+printf '\n[basted]\nSigLevel = Required DatabaseOptional\n%s\n' \
+  'Server = https://packages.basted.dev/arch/$arch' \
+  | sudo tee -a /etc/pacman.conf >/dev/null
+
+sudo pacman -Syu
+sudo pacman -S textfetch
+```
+
+<details>
+<summary>Manual installation from GitHub Release packages (.deb / .rpm / .pkg.tar.zst)</summary>
+
+Download the package for your distribution and architecture from the [GitHub Releases](https://github.com/b1sted/textfetch/releases) page and install it locally:
 
 ```bash
 # Debian / Ubuntu
@@ -146,17 +205,38 @@ sudo dnf install ./textfetch-1.2.3.*.rpm
 sudo pacman -U ./textfetch-1.2.3-*.pkg.tar.zst
 ```
 
+</details>
+
 ### Android (Termux)
 
-The release ships native Termux `.deb` packages for `aarch64`, `armv7`, and `x86_64`. The files use a `textfetch-termux_` prefix so they are easy to tell apart from the Linux packages; the installed package name is `textfetch`:
+Native Termux builds are available for `aarch64`, `arm`, and `x86_64` via the Termux repository:
+
+```bash
+pkg install gnupg
+mkdir -p "$PREFIX/etc/apt/trusted.gpg.d" "$PREFIX/etc/apt/sources.list.d"
+curl -fsSL https://packages.basted.dev/gpg.key \
+  | gpg --yes --dearmor -o "$PREFIX/etc/apt/trusted.gpg.d/basted.gpg"
+echo "deb https://packages.basted.dev/termux stable main" \
+  > "$PREFIX/etc/apt/sources.list.d/basted.list"
+
+pkg update
+pkg install textfetch
+```
+
+<details>
+<summary>Manual installation from GitHub Release (.deb)</summary>
+
+Termux release files use a `textfetch-termux_` filename prefix so they are not confused with the native Linux packages, while the installed package name is `textfetch`:
 
 ```bash
 pkg install ./textfetch-termux_1.2.3_*.deb
 ```
 
+</details>
+
 ### Prebuilt binaries (`.tar.gz`)
 
-Standalone archives are published for Linux (`amd64`, `arm64`, `armv7`, `riscv64`, and Luckfox ARM), Android/Termux (`aarch64`, `armv7`, and `x86_64`), and macOS (`arm64`, Intel modern, and Intel legacy). Download the archive for your platform, unpack it, and move `textfetch` onto your `PATH`:
+Standalone archives are published for Linux (`amd64`, `arm64`, `armv7`, `riscv64`, and Luckfox ARM), Android/Termux, and macOS (`arm64`, Intel modern, and Intel legacy). Download the archive for your platform, unpack it, and move `textfetch` onto your `PATH`:
 
 ```bash
 tar -xzf textfetch-linux-amd64.tar.gz
@@ -172,7 +252,7 @@ sudo install -m 0755 textfetch /usr/local/bin/textfetch
 
 ### Verification
 
-Every release publishes checksums, a GPG signature, and build provenance. Verify the downloaded files with any of the following methods:
+Release assets use a dedicated release signing subkey ([github.com/b1sted.gpg](https://github.com/b1sted.gpg)), while package repositories use the package signing subkey ([packages.basted.dev/gpg.key](https://packages.basted.dev/gpg.key)). Verify downloaded GitHub Release archives with any of the following methods:
 
 ```bash
 # SHA256 checksums
