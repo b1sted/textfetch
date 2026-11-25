@@ -34,16 +34,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - name: Build release binary
-        run: make VERSION="${GITHUB_REF_NAME#v}"
+      - name: Build static binary
+        run: make STATIC=1 VERSION="${GITHUB_REF_NAME#v}"
 
-      - name: Smoke test
+      - name: Smoke test static binary
         run: ./bin/textfetch -V
 
-      - name: Stage artifact
+      - name: Stage static binary
         run: |
           mkdir -p artifact
-          cp bin/textfetch artifact/textfetch
+          cp bin/textfetch artifact/textfetch-static
+
+      - name: Build dynamic binary
+        run: make clean && make VERSION="${GITHUB_REF_NAME#v}"
+
+      - name: Smoke test dynamic binary
+        run: ./bin/textfetch -V
+
+      - name: Stage dynamic binary
+        run: cp bin/textfetch artifact/textfetch-dynamic
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -83,20 +92,28 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             ${{ matrix.pkg }} qemu-user
 
-      - name: Build release binary
+      - name: Build static binary
         run: >-
-          make CC=${{ matrix.cross }}-gcc
+          make CC=${{ matrix.cross }}-gcc STATIC=1
           VERSION="${GITHUB_REF_NAME#v}"
 
-      - name: Smoke test under QEMU
+      - name: Smoke test static binary under QEMU
         run: >-
           QEMU_LD_PREFIX=/usr/${{ matrix.cross }}
           ${{ matrix.qemu }} ./bin/textfetch -V
 
-      - name: Stage artifact
+      - name: Stage static binary
         run: |
           mkdir -p artifact
-          cp bin/textfetch artifact/textfetch
+          cp bin/textfetch artifact/textfetch-static
+
+      - name: Build dynamic binary
+        run: >-
+          make clean && make CC=${{ matrix.cross }}-gcc
+          VERSION="${GITHUB_REF_NAME#v}"
+
+      - name: Stage dynamic binary
+        run: cp bin/textfetch artifact/textfetch-dynamic
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -331,10 +348,10 @@ jobs:
             tar -C "$dir" -czf "release_dist/textfetch-$name.tar.gz" textfetch
           }
 
-          pack artifacts/textfetch-linux-amd64/textfetch linux-amd64
-          pack artifacts/textfetch-linux-arm64/textfetch linux-arm64
-          pack artifacts/textfetch-linux-armv7/textfetch linux-armv7
-          pack artifacts/textfetch-linux-riscv64/textfetch linux-riscv64
+          pack artifacts/textfetch-linux-amd64/textfetch-static linux-amd64
+          pack artifacts/textfetch-linux-arm64/textfetch-static linux-arm64
+          pack artifacts/textfetch-linux-armv7/textfetch-static linux-armv7
+          pack artifacts/textfetch-linux-riscv64/textfetch-static linux-riscv64
           pack artifacts/textfetch-linux-luckfox/textfetch linux-luckfox
           pack artifacts/textfetch-macos-arm64/textfetch macos-arm64
           pack artifacts/textfetch-macos-intel/textfetch-legacy macos-intel-legacy
@@ -362,7 +379,7 @@ jobs:
           for pair in linux-amd64:amd64 linux-arm64:arm64 linux-armv7:arm7 linux-riscv64:riscv64; do
             name="${pair%%:*}"
             arch="${pair##*:}"
-            cp "artifacts/textfetch-$name/textfetch" nfpm_staging/textfetch
+            cp "artifacts/textfetch-$name/textfetch-dynamic" nfpm_staging/textfetch
             chmod 0755 nfpm_staging/textfetch
             for packager in deb rpm archlinux; do
               NFPM_ARCH="$arch" VERSION="$VERSION" \
