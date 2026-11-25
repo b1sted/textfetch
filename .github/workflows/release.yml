@@ -232,47 +232,24 @@ jobs:
           platforms: arm
 
       - name: Build, smoke test, and package in Termux
+        env:
+          PKG_NAME: textfetch
+          BIN_PATH: bin/textfetch
+          VERSION_FLAG: -V
+          HOMEPAGE: https://github.com/b1sted/textfetch
+          DESCRIPTION: A minimal, fast system information tool for UNIX systems with no third-party dependencies.
+          MAINTAINER: Nikita Mandrykin <pkg@basted.dev>
         run: |
           chmod -R a+rwX .
           docker run --rm \
             --platform ${{ matrix.platform }} \
             --security-opt seccomp:unconfined \
+            -e PKG_NAME -e BIN_PATH -e VERSION_FLAG -e HOMEPAGE \
+            -e DESCRIPTION -e MAINTAINER \
             -v "$PWD:/workspace" \
             -w /workspace \
             "${{ matrix.image }}" \
-            /entrypoint.sh bash -c '
-              set -euo pipefail
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update
-              apt-get install -y clang make
-              VERSION="${1#v}"
-              make CC=clang VERSION="$VERSION"
-              ./bin/textfetch -V
-              ARCH="$(dpkg --print-architecture)"
-              PKG="textfetch-termux_${VERSION}_${ARCH}.deb"
-              PKGROOT="pkgroot"
-              mkdir -p "$PKGROOT/DEBIAN" "$PKGROOT/data/data/com.termux/files/usr/bin"
-              cp bin/textfetch "$PKGROOT/data/data/com.termux/files/usr/bin/textfetch"
-              chmod 0755 "$PKGROOT/data/data/com.termux/files/usr/bin/textfetch"
-              printf "%s\n" \
-                "Package: textfetch" \
-                "Version: $VERSION" \
-                "Architecture: $ARCH" \
-                "Maintainer: Nikita Mandrykin <pkg@basted.dev>" \
-                "Homepage: https://github.com/b1sted/textfetch" \
-                "Section: utils" \
-                "Priority: optional" \
-                "Description: A minimal, fast system information tool for UNIX systems with no third-party dependencies." \
-                > "$PKGROOT/DEBIAN/control"
-              dpkg-deb --root-owner-group --build "$PKGROOT" "$PKG"
-              test "$(dpkg-deb -f "$PKG" Package)" = "textfetch"
-              dpkg -i "$PKG"
-              textfetch -V
-              mkdir -p artifact
-              cp "$PKG" artifact/
-              cp bin/textfetch artifact/textfetch
-              chmod -R a+rwX artifact
-            ' _ "${GITHUB_REF_NAME}"
+            /entrypoint.sh bash /workspace/scripts/termux-build.sh "${GITHUB_REF_NAME}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
