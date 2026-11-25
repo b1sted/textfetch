@@ -46,7 +46,7 @@ jobs:
           cp bin/textfetch artifact/textfetch
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: textfetch-linux-amd64
           path: artifact/
@@ -99,7 +99,7 @@ jobs:
           cp bin/textfetch artifact/textfetch
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: textfetch-linux-${{ matrix.name }}
           path: artifact/
@@ -136,7 +136,7 @@ jobs:
           cp bin/textfetch artifact/textfetch
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: textfetch-linux-luckfox
           path: artifact/
@@ -194,7 +194,7 @@ jobs:
             /entrypoint.sh bash /workspace/scripts/termux-build.sh "${GITHUB_REF_NAME}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: textfetch-android-termux-${{ matrix.name }}
           path: artifact/
@@ -242,7 +242,7 @@ jobs:
           cp bin/textfetch-legacy artifact/textfetch-legacy
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: textfetch-macos-intel
           path: artifact/
@@ -271,7 +271,7 @@ jobs:
           cp bin/textfetch artifact/textfetch
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: textfetch-macos-arm64
           path: artifact/
@@ -298,7 +298,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -394,7 +394,7 @@ jobs:
           subject-path: 'release_dist/*'
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release_dist/*
           generate_release_notes: true
