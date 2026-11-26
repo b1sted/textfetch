@@ -12,19 +12,24 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   unit-tests:
     name: Unit tests (${{ matrix.os }}, ${{ matrix.cc }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             cc: gcc
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             cc: clang
-          - os: macos-latest
+          - os: macos-15
             cc: clang
 
     steps:
@@ -38,19 +43,19 @@ jobs:
 
   leaks:
     name: Memory leaks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Check for memory leaks
-        run: |
-          make leaks
-          ./bin/textfetch-leaks
+        run: make leaks
 
   lint:
     name: Static analysis
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -58,7 +63,7 @@ jobs:
       - name: Install linters
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-format-18 clang-tidy cppcheck
+          sudo apt-get install -y --no-install-recommends clang-format-18 clang-tidy cppcheck
 
       - name: Run linters
         run: make lint CLANG_FORMAT=clang-format-18

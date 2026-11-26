@@ -13,6 +13,7 @@ jobs:
   update:
     name: Refresh from the Linux kernel
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -30,8 +31,11 @@ jobs:
       - name: Import new IDs
         run: bash scripts/update_arm_ids.sh --report "$RUNNER_TEMP/arm-ids-added.txt"
 
-      - name: Regenerate header
-        run: make arm-ids CLANG_FORMAT=clang-format-18
+      - name: Regenerate and verify header
+        run: |
+          make arm-ids CLANG_FORMAT=clang-format-18
+          make validate-ids
+          make arm-ids-check CLANG_FORMAT=clang-format-18
 
       - name: Detect changes
         id: changes
@@ -42,11 +46,12 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Create pull request
+      - name: Create or update pull request
         if: steps.changes.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           branch="chore/arm-ids-refresh"
 
           git config user.name "github-actions[bot]"
@@ -66,8 +71,10 @@ jobs:
             echo '```'
           } > "$RUNNER_TEMP/pr-body.md"
 
-          if gh pr view "$branch" --json number >/dev/null 2>&1; then
-            gh pr comment "$branch" --body-file "$RUNNER_TEMP/pr-body.md"
+          pr_num="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$pr_num" ]; then
+            gh pr edit "$pr_num" --body-file "$RUNNER_TEMP/pr-body.md"
+            gh pr comment "$pr_num" --body "Updated \`$branch\` with latest kernel IDs."
           else
             gh pr create \
               --base dev \
