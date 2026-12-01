@@ -40,6 +40,8 @@ static void test_sanitize_cpu_name(void)
     check_cpu_name("Intel Core i7-8700 with Radeon Graphics", "Intel Core i7-8700");
     check_cpu_name("Apple M1", "Apple M1");
     check_cpu_name("Unknown", "Unknown");
+    check_cpu_name("Generic x86-64 Processor", "Generic x86-64");
+    check_cpu_name("Next-Gen CPU", "Next-Gen");
     check_cpu_name("", "");
 
     hw_sanitize_cpu_name(NULL);

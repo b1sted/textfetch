@@ -1095,13 +1095,16 @@ static void hw_sanitize_cpu_name(char *out_buf)
     }
 
     /* Fucking piece of shit that needs its own fucking line */
-    char *garbage_gen = strstr(out_buf, "Gen");
-    if (garbage_gen) {
-        char *space_after = strchr(garbage_gen, ' ');
-        if (space_after) {
-            space_after++;
+    char *garbage_gen = out_buf;
+    while ((garbage_gen = strstr(garbage_gen, "Gen")) != NULL) {
+        bool left_ok = (garbage_gen == out_buf) ||
+                       (garbage_gen[-1] == ' ' && isdigit((unsigned char)out_buf[0]));
+        if (left_ok && garbage_gen[3] == ' ') {
+            char *space_after = garbage_gen + 4;
             memmove(out_buf, space_after, strlen(space_after) + 1);
+            break;
         }
+        garbage_gen += 3;
     }
 
     const char *prefix_garbage[] = {"(R)", "(TM)", "(tm)", NULL};
