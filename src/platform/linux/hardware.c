@@ -1143,12 +1143,46 @@ static void hw_sanitize_cpu_name(char *out_buf)
 #endif
 
 #if defined(__arm__) || defined(__aarch64__)
+static void hw_append_arm_model(char *dst, const size_t dst_size, const char *candidate)
+{
+    if (!dst || dst_size == 0 || !candidate || candidate[0] == '\0') {
+        return;
+    }
+
+    if (dst[0] == '\0') {
+        snprintf(dst, dst_size, "%s", candidate);
+        return;
+    }
+
+    if (strstr(dst, candidate) != NULL) {
+        return;
+    }
+
+    size_t used = strlen(dst);
+    if (used + 4 < dst_size) {
+        size_t avail = dst_size - used - 4;
+        snprintf(dst + used, dst_size - used, " + %.*s", (int)avail, candidate);
+    }
+}
+
 static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map)
 {
     tree_forest_t *arm_forest =
         util_parse_ids_buffer((const char *)arm_ids, arm_ids_len, ARM_IMPLEMENTERS);
     if (arm_forest == NULL) {
-        V_PRINTF("[WARNING] Failed to build an ARM forest. Using raw values\n");
+        V_PRINTF("[WARNING] Failed to parse embedded ARM CPU IDs; using raw values\n");
+    }
+
+    int8_t single_pkg = -1;
+    uint8_t pkg_count = 0;
+    for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+        if (cpus[i].exists) {
+            single_pkg = (int8_t)i;
+            pkg_count++;
+        }
+    }
+    if (pkg_count != 1) {
+        single_pkg = -1;
     }
 
     char arm_model[TINY_BUFFER] = {0};
@@ -1173,18 +1207,21 @@ static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
 
         if (strncmp(key, "processor", 9) == 0) {
             arm_model[0] = '\0';
-            socket = -1;
-
-            for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
-                if (cpus[i].exists && cpu_map[i] == strtoul(value, NULL, 10)) {
-                    socket = (int8_t)i;
-                    break;
+            if (single_pkg >= 0) {
+                socket = single_pkg;
+            } else {
+                socket = -1;
+                for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+                    if (cpus[i].exists && cpu_map[i] == strtoul(value, NULL, 10)) {
+                        socket = (int8_t)i;
+                        break;
+                    }
                 }
             }
         }
 
         if (strncmp(key, "CPU implementer", 15) == 0) {
-            if (socket == -1 || cpus[socket].model[0] != '\0') {
+            if (socket == -1 || (single_pkg < 0 && cpus[socket].model[0] != '\0')) {
                 continue;
             }
 
@@ -1192,7 +1229,7 @@ static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
         }
 
         if (strncmp(key, "CPU part", 8) == 0) {
-            if (socket == -1 || cpus[socket].model[0] != '\0') {
+            if (socket == -1 || (single_pkg < 0 && cpus[socket].model[0] != '\0')) {
                 continue;
             }
 
@@ -1201,11 +1238,13 @@ static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
                 snprintf(arm_model + used, sizeof(arm_model) - used, "%s", value);
             }
 
-            snprintf(cpus[socket].model, sizeof(cpus[socket].model), "%s", arm_model);
+            char candidate[MEDIUM_BUFFER] = {0};
+            snprintf(candidate, sizeof(candidate), "%s", arm_model);
 
-            hw_arm_lookup_name(arm_forest, cpus[socket].model, sizeof(cpus[socket].model));
+            hw_arm_lookup_name(arm_forest, candidate, sizeof(candidate));
+            hw_append_arm_model(cpus[socket].model, sizeof(cpus[socket].model), candidate);
 
-            if (hw_cpu_models_complete(cpus)) {
+            if (single_pkg < 0 && hw_cpu_models_complete(cpus)) {
                 break;
             }
         }
