@@ -224,7 +224,7 @@ static void hw_get_cpu_package(cpu_info_t *cpu)
         V_PRINTF("[ERROR] sysctlbyname(hw.packages) failed: %s\n", strerror(errno));
     }
 
-    cpu->packages = (packages) ? (uint8_t)packages : 1;
+    cpu->packages = (packages > 0 && packages <= UINT16_MAX) ? (uint16_t)packages : 1;
 }
 
 static void hw_get_cpu_model(cpu_info_t *cpu)
@@ -242,7 +242,7 @@ static void hw_get_cpu_model(cpu_info_t *cpu)
 
     if (cpu->packages > 1) {
         char prefix[TINY_BUFFER] = {0};
-        snprintf(prefix, sizeof(prefix), "%" PRIu32 " x ", cpu->packages);
+        snprintf(prefix, sizeof(prefix), "%" PRIu16 " x ", cpu->packages);
         size_t prefix_len = strlen(prefix);
 
         size_t model_len = strlen(cpu->model);
@@ -311,13 +311,16 @@ static void hw_get_cpu_cores(cpu_info_t *cpu)
         V_PRINTF("[ERROR] sysctlbyname(hw.perflevel1.physicalcpu) failed: %s\n", strerror(errno));
     }
 
-    size_t current_len = strlen(cpu->cores) - 1;
-    if (e_cores > 0) {
-        snprintf(cpu->cores + current_len, core_size - current_len,
-                 "-core: %" PRIu64 "P + %" PRIu64 "E)", p_cores, e_cores);
-    } else {
-        snprintf(cpu->cores + current_len, core_size - current_len, "-core: %" PRIu64 "P)",
-                 p_cores);
+    size_t current_len = strlen(cpu->cores);
+    if (current_len > 0) {
+        current_len--;
+        if (e_cores > 0) {
+            snprintf(cpu->cores + current_len, core_size - current_len,
+                     "-core: %" PRIu64 "P + %" PRIu64 "E)", p_cores, e_cores);
+        } else {
+            snprintf(cpu->cores + current_len, core_size - current_len, "-core: %" PRIu64 "P)",
+                     p_cores);
+        }
     }
 #endif
 }
@@ -594,9 +597,12 @@ static void hw_get_cpu_freq(cpu_info_t *cpu)
     /* Using nominal maximum frequency (advertised clock speed) */
     if (sysctlbyname("hw.cpufrequency_max", &hz, &size, NULL, 0) == -1) {
         V_PRINTF("[ERROR] sysctlbyname(hw.cpufrequency_max) failed: %s\n", strerror(errno));
+        return;
     }
 
-    snprintf(cpu->frequency, sizeof(cpu->frequency), " @ %.2f GHz", (double)hz / HZ_PER_GHZ);
+    if (hz > 0) {
+        snprintf(cpu->frequency, sizeof(cpu->frequency), " @ %.2f GHz", (double)hz / HZ_PER_GHZ);
+    }
 }
 #endif
 
