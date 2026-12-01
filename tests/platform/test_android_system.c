@@ -185,6 +185,7 @@ static void test_model_name(void)
     check_model_name("Google", "Google Pixel 8", "shiba", "Google Pixel 8 (shiba)");
     check_model_name("Google", "Google", "google", "Google");
     check_model_name("Google", "shiba", "shiba", "Google shiba");
+    check_model_name("xiaomi", "Xiaomi 14", "houji", "Xiaomi 14 (houji)");
 }
 
 static void test_model_name_fallbacks(void)
