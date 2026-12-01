@@ -126,6 +126,15 @@ static void test_remove_vendor_from_model(void)
     hw_remove_vendor_from_model("ASUS", NULL);
 }
 
+static void test_contains_case_insensitive(void)
+{
+    TEST_CHECK(hw_contains_case_insensitive("ThinkBook 14", "thinkbook"));
+    TEST_CHECK(hw_contains_case_insensitive("ThinkBook 14", ""));
+    TEST_CHECK(!hw_contains_case_insensitive("ThinkBook 14", "Yoga"));
+    TEST_CHECK(!hw_contains_case_insensitive(NULL, "Yoga"));
+    TEST_CHECK(!hw_contains_case_insensitive("ThinkBook 14", NULL));
+}
+
 int main(void)
 {
     test_system_init();
@@ -134,6 +143,7 @@ int main(void)
     test_family_garbage();
     test_sanitize_vendor();
     test_remove_vendor_from_model();
+    test_contains_case_insensitive();
 
     return test_finish("linux_system");
 }
