@@ -21,10 +21,17 @@
 #include "ui.h"
 
 /* Temporary or pseudo-filesystems to ignore when summarizing disk space. */
+#ifdef __ANDROID__
 #define IGNORE_MOUNT_POINTS                                                                        \
-    {                                                                                              \
-        "/.", "/boot", "/mnt/wslg/distro", "/run/user", "/var", "/apex", "/bootstrap-apex", NULL   \
-    }
+    {"/.",           "/apex",         "/bootstrap-apex",                                           \
+     "/data_mirror", "/linkerconfig", "/metadata",                                                 \
+     "/mnt",         "/odm",          "/product",                                                  \
+     "/system",      "/system_dlkm",  "/system_ext",                                               \
+     "/vendor",      "/vendor_dlkm",  NULL}
+#else
+#define IGNORE_MOUNT_POINTS                                                                        \
+    {"/.", "/boot", "/mnt/wslg/distro", "/run/user", "/var", "/apex", "/bootstrap-apex", NULL}
+#endif
 
 /* Path for reading virtual memory usage. */
 #define MEMINFO_PATH "/proc/meminfo"
@@ -152,9 +159,16 @@ void hw_get_drives_info(void)
     }
 
     outputted_partitions = strset_create(INITIAL_CAPACITY);
+    if (!outputted_partitions) {
+        V_PRINTF("[WARNING] Failed to allocate mount deduplication set\n");
+    }
 
     while ((mnt_entry = getmntent(mounts_file)) != NULL) {
         if (!is_valid_mount(mnt_entry)) {
+            continue;
+        }
+
+        if (strset_contains(outputted_partitions, mnt_entry->mnt_fsname)) {
             continue;
         }
 
@@ -167,10 +181,8 @@ void hw_get_drives_info(void)
             continue;
         }
 
-        if (!strset_contains(outputted_partitions, mnt_entry->mnt_fsname)) {
-            strset_add(outputted_partitions, mnt_entry->mnt_fsname);
-            hw_print_disk(mnt_entry->mnt_dir, &fs, mnt_entry);
-        }
+        strset_add(outputted_partitions, mnt_entry->mnt_fsname);
+        hw_print_disk(mnt_entry->mnt_dir, &fs, mnt_entry);
     }
 
 cleanup:
@@ -181,6 +193,41 @@ cleanup:
         fclose(mounts_file);
     }
 }
+
+#ifdef __ANDROID__
+/**
+ * Checks whether a comma-separated mount option list contains an option.
+ *
+ * @param opts Mount options string from mntent.
+ * @param opt Exact option name to match (e.g., "ro").
+ * @return true if the option is present, false otherwise.
+ */
+static bool has_mount_option(const char *opts, const char *opt)
+{
+    if (!opts || !opt) {
+        return false;
+    }
+
+    size_t opt_len = strlen(opt);
+    const char *cursor = opts;
+
+    while (*cursor != '\0') {
+        const char *comma = strchr(cursor, ',');
+        size_t len = comma ? (size_t)(comma - cursor) : strlen(cursor);
+
+        if (len == opt_len && strncmp(cursor, opt, opt_len) == 0) {
+            return true;
+        }
+
+        if (!comma) {
+            break;
+        }
+        cursor = comma + 1;
+    }
+
+    return false;
+}
+#endif
 
 /**
  * Checks whether a mount point matches an ignored path at a component boundary.
@@ -208,6 +255,12 @@ static bool is_valid_mount(const struct mntent *ent)
     if (strncmp(ent->mnt_type, "fuse", 4) == 0 || strcmp(ent->mnt_type, "erofs") == 0) {
         return false;
     }
+
+#ifdef __ANDROID__
+    if (strcmp(ent->mnt_dir, "/") == 0 || has_mount_option(ent->mnt_opts, "ro")) {
+        return false;
+    }
+#endif
 
     const char *ignore_mount_points[] = IGNORE_MOUNT_POINTS;
 
