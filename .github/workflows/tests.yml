@@ -19,3 +19,7 @@ concurrency:
 jobs:
   ci:
     uses: b1sted/ci/.github/workflows/c-ci.yml@v1
+    with:
+      enable_cross_tests: true
+      bin_path: build/bin/textfetch
+      cross_test_args: "-V"
