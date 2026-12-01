@@ -1318,13 +1318,13 @@ void hw_get_gpu_info(void)
     }
 
     if (!pci_path) {
-        V_PRINTF("[ERROR] Failed to find pci.ids file\n");
-    }
-
-    pci_forest = util_parse_ids_file_filtered(pci_path, MAX_GPUS, queries, query_count);
-
-    if (pci_forest == NULL) {
-        V_PRINTF("[WARNING] Failed to build a PCI forest. Using raw values\n");
+        V_PRINTF("[WARNING] pci.ids not found; using raw GPU PCI IDs\n");
+    } else {
+        V_PRINTF("[INFO] Resolving GPU names using %s\n", pci_path);
+        pci_forest = util_parse_ids_file_filtered(pci_path, MAX_GPUS, queries, query_count);
+        if (pci_forest == NULL) {
+            V_PRINTF("[WARNING] Failed to parse %s; using raw GPU PCI IDs\n", pci_path);
+        }
     }
 
     hw_gpu_lookup_names(info_buf, sizeof(info_buf), pci_forest, gpu_list);
@@ -1366,14 +1366,19 @@ static gpu_node_t *hw_get_all_gpus(void)
             continue;
         }
 
-        uint16_t vendor_id = 0, device_id = 0;
+        uint16_t vendor_id = 0;
+        uint16_t device_id = 0;
         char full_path[PATH_BUFFER] = {0};
 
         snprintf(full_path, sizeof(full_path), "%s%s/device/vendor", SYS_GPU_DIR, entry->d_name);
-        util_read_hex16(full_path, &vendor_id);
+        if (!util_read_hex16(full_path, &vendor_id)) {
+            continue;
+        }
 
         snprintf(full_path, sizeof(full_path), "%s%s/device/device", SYS_GPU_DIR, entry->d_name);
-        util_read_hex16(full_path, &device_id);
+        if (!util_read_hex16(full_path, &device_id)) {
+            continue;
+        }
 
         head = add_gpu(head, vendor_id, device_id);
     }
@@ -1482,8 +1487,13 @@ void hw_get_bat_info(void)
         }
 
         char info_buf[MEDIUM_BUFFER] = {0};
-        snprintf(info_buf, sizeof(info_buf), "%s%% (%s, Health: %s)", bat_info.capacity,
-                 (bat_info.status[0] == '\0') ? "Unknown" : bat_info.status, health);
+        if (bat_info.capacity[0] != '\0') {
+            snprintf(info_buf, sizeof(info_buf), "%s%% (%s, Health: %s)", bat_info.capacity,
+                     (bat_info.status[0] == '\0') ? "Unknown" : bat_info.status, health);
+        } else {
+            snprintf(info_buf, sizeof(info_buf), "Unknown (%s, Health: %s)",
+                     (bat_info.status[0] == '\0') ? "Unknown" : bat_info.status, health);
+        }
 
         ui_print_info(label_buf, info_buf);
     }
