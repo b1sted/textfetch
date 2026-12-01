@@ -2,7 +2,9 @@
 
 #include "pal/system_os.h"
 
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../support/test_framework.h"
 
@@ -70,10 +72,49 @@ static void test_identity(void)
     sys_get_identity(NULL, sizeof(buffer));
 }
 
+static void test_identity_environment(void)
+{
+    char buffer[256] = {0};
+
+    if (geteuid() != getuid()) {
+        return;
+    }
+
+    setenv("USER", "env-user", 1);
+    setenv("LOGNAME", "logname-user", 1);
+    sys_get_identity(buffer, sizeof(buffer));
+    TEST_STR_EQ(buffer, "env-user");
+
+    setenv("USER", "bad:name", 1);
+    sys_get_identity(buffer, sizeof(buffer));
+    TEST_CHECK(strcmp(buffer, "bad:name") != 0);
+
+    unsetenv("USER");
+    unsetenv("LOGNAME");
+}
+
+static void test_identity_rejects_stale_root(void)
+{
+    char buffer[256] = {0};
+
+    if (geteuid() == 0 || access("/etc/passwd", R_OK) != 0) {
+        return;
+    }
+
+    setenv("USER", "root", 1);
+    unsetenv("LOGNAME");
+    sys_get_identity(buffer, sizeof(buffer));
+    TEST_CHECK(strcmp(buffer, "root") != 0);
+
+    unsetenv("USER");
+}
+
 int main(void)
 {
     test_format_uptime();
     test_identity();
+    test_identity_environment();
+    test_identity_rejects_stale_root();
 
     return test_finish("posix_system");
 }
