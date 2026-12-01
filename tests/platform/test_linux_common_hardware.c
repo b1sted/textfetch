@@ -82,6 +82,22 @@ static void test_valid_mount(void)
     TEST_CHECK(is_valid_mount(&entry));
 }
 
+static void test_mount_dedup_set(void)
+{
+    string_set_t *seen = strset_create(4);
+    TEST_CHECK(seen != NULL);
+    if (!seen) {
+        return;
+    }
+
+    TEST_CHECK(!strset_contains(seen, "/dev/block/dm-5"));
+    TEST_CHECK(strset_add(seen, "/dev/block/dm-5"));
+    TEST_CHECK(strset_contains(seen, "/dev/block/dm-5"));
+    TEST_CHECK(!strset_add(seen, "/dev/block/dm-5"));
+
+    strset_destroy(seen);
+}
+
 static void test_print_disk(void)
 {
     struct statvfs fs = {0};
@@ -239,6 +255,7 @@ static void test_actual_drives(void)
 int main(void)
 {
     test_valid_mount();
+    test_mount_dedup_set();
     test_print_disk();
     test_print_memory();
     test_meminfo_parsing();
