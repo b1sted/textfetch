@@ -39,10 +39,13 @@
 
 /* Array of paths to search for the pci.ids database file. */
 #define PCI_IDS_PATHS                                                                              \
-    {                                                                                              \
-        "/var/lib/pciutils/pci.ids", "/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids",       \
-            "/usr/share/pci.ids", "/opt/homebrew/share/pci.ids", "pci.ids", NULL                   \
-    }
+    {"/var/lib/pciutils/pci.ids",                                                                  \
+     "/usr/share/hwdata/pci.ids",                                                                  \
+     "/usr/share/misc/pci.ids",                                                                    \
+     "/usr/share/pci.ids",                                                                         \
+     "/opt/homebrew/share/pci.ids",                                                                \
+     "pci.ids",                                                                                    \
+     NULL}
 
 /* Base directories in sysfs and procfs for hardware enumeration. */
 #define SYS_CPU_DIR "/sys/devices/system/cpu/"
@@ -52,7 +55,7 @@
 
 /* Maximum supported limits for CPU discovery. */
 #define MAX_CPU_PACKAGES 16
-#define MAX_CPU_CORES 256
+#define MAX_CPU_CORES 1024
 
 /* Number of blocks needed for the CPU cores bitset. */
 #define CORES_SET_BLOCKS SET_SIZE(MAX_CPU_CORES)
@@ -74,6 +77,7 @@ typedef struct {
     uint32_t core_bits[CORES_SET_BLOCKS];
     uint32_t threads;
     bool exists;
+    bool frequency_from_policy;
 } cpu_data_t;
 
 /* Inclusive range of logical CPU IDs from the sysfs online map. */
@@ -156,6 +160,24 @@ static void hw_cpu_read_online_map(const char *cpu_dir, cpu_online_map_t *map);
  * @return true when at least one cpufreq policy directory exists.
  */
 static bool hw_cpu_has_cpufreq(const char *cpu_dir);
+
+/**
+ * Reads peak frequencies from cpufreq policy domains.
+ *
+ * When a policy covers multiple logical CPUs, reading it once avoids probing
+ * the same attributes for every CPU. Systems with one policy per CPU keep the
+ * cheaper per-core path.
+ *
+ * @param cpu_dir Base sysfs CPU directory to scan.
+ * @param cpus Array of CPU data structures to update.
+ * @param cpu_count Number of online CPUs, or zero when unknown.
+ * @return Number of policies that produced a usable frequency.
+ */
+static uint32_t hw_get_policy_frequencies(const char *cpu_dir, cpu_data_t *cpus,
+                                          const uint32_t cpu_count);
+
+/* Counts online CPUs represented by a parsed online map. */
+static uint32_t hw_cpu_online_count(const cpu_online_map_t *map);
 
 /**
  * Parses hardware properties of a single logical CPU core node.
@@ -424,6 +446,10 @@ static void hw_parse_cpu_topology(const char *cpu_dir, cpu_data_t *cpus, uint16_
     hw_cpu_read_online_map(cpu_dir, &online_map);
     freq_available = hw_cpu_has_cpufreq(cpu_dir);
 
+    if (freq_available) {
+        hw_get_policy_frequencies(cpu_dir, cpus, hw_cpu_online_count(&online_map));
+    }
+
     DIR *dir = opendir(cpu_dir);
     if (!dir) {
         V_PRINTF("[ERROR] Failed to open sysfs CPU directory %s: %s\n", cpu_dir, strerror(errno));
@@ -541,6 +567,201 @@ static bool hw_cpu_has_cpufreq(const char *cpu_dir)
     return false;
 }
 
+/**
+ * Counts logical CPU nodes in a sysfs CPU directory.
+ *
+ * @param cpu_dir Base sysfs CPU directory to scan.
+ * @return Number of cpuN entries, or zero on failure.
+ */
+static uint32_t hw_count_cpu_nodes(const char *cpu_dir)
+{
+    DIR *dir = NULL;
+    uint32_t count = 0;
+
+    if (cpu_dir == NULL) {
+        return 0;
+    }
+
+    dir = opendir(cpu_dir);
+    if (dir == NULL) {
+        return 0;
+    }
+
+    struct dirent *entry = NULL;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strncmp(entry->d_name, "cpu", 3) == 0 && util_is_numeric_string(entry->d_name + 3)) {
+            count++;
+        }
+    }
+
+    if (closedir(dir) != 0) {
+        V_PRINTF("[ERROR] closedir %s failed: %s\n", cpu_dir, strerror(errno));
+    }
+
+    return count;
+}
+
+/**
+ * Counts online CPUs represented by a parsed online map.
+ *
+ * @param map Parsed online CPU map.
+ * @return Number of online CPUs, or zero when the map is unavailable.
+ */
+static uint32_t hw_cpu_online_count(const cpu_online_map_t *map)
+{
+    uint32_t count = 0;
+
+    if (map == NULL || !map->valid) {
+        return 0;
+    }
+
+    for (size_t i = 0; i < map->count; i++) {
+        count += map->ranges[i].last - map->ranges[i].first + 1;
+    }
+
+    return count;
+}
+
+static uint32_t hw_get_policy_frequencies(const char *cpu_dir, cpu_data_t *cpus,
+                                          const uint32_t cpu_count)
+{
+    char policy_root[PATH_BUFFER] = {0};
+    DIR *dir = NULL;
+    uint32_t applied = 0;
+    uint32_t policy_count = 0;
+    uint32_t total_cpus = cpu_count;
+
+    if (cpu_dir == NULL || cpus == NULL) {
+        return 0;
+    }
+
+    if (total_cpus == 0) {
+        total_cpus = hw_count_cpu_nodes(cpu_dir);
+    }
+
+    /*
+     * A policy named after the last CPU is a strong hint that policies are
+     * per-CPU. Skip the directory scan and keep the cheaper per-core path.
+     */
+    if (total_cpus > 0) {
+        char last_policy[PATH_BUFFER] = {0};
+
+        if ((snprintf(last_policy, sizeof(last_policy), "%scpufreq/policy%u", cpu_dir,
+                      total_cpus - 1) < (int)sizeof(last_policy) &&
+             util_is_file_exist(last_policy)) ||
+            (snprintf(last_policy, sizeof(last_policy), "%scpufreq/policy%u", cpu_dir, total_cpus) <
+                 (int)sizeof(last_policy) &&
+             util_is_file_exist(last_policy))) {
+            return 0;
+        }
+    }
+
+    if (snprintf(policy_root, sizeof(policy_root), "%scpufreq", cpu_dir) >=
+        (int)sizeof(policy_root)) {
+        return 0;
+    }
+
+    dir = opendir(policy_root);
+    if (dir == NULL) {
+        return 0;
+    }
+
+    struct dirent *entry = NULL;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strncmp(entry->d_name, "policy", 6) == 0 && util_is_numeric_string(entry->d_name + 6)) {
+            policy_count++;
+        }
+    }
+
+    /*
+     * One policy per CPU means the per-core path reads the same number of
+     * files without the extra affected_cpus and package lookups.
+     */
+    if (policy_count == 0 || policy_count >= total_cpus) {
+        if (closedir(dir) != 0) {
+            V_PRINTF("[ERROR] closedir %s failed: %s\n", policy_root, strerror(errno));
+        }
+        return 0;
+    }
+
+    rewinddir(dir);
+
+    while ((entry = readdir(dir)) != NULL) {
+        if (strncmp(entry->d_name, "policy", 6) != 0 ||
+            !util_is_numeric_string(entry->d_name + 6)) {
+            continue;
+        }
+
+        char policy_path[PATH_BUFFER] = {0};
+        char cpus_path[PATH_BUFFER] = {0};
+        char line[PATH_BUFFER] = {0};
+
+        if (snprintf(policy_path, sizeof(policy_path), "%s/%s", policy_root, entry->d_name) >=
+            (int)sizeof(policy_path)) {
+            continue;
+        }
+
+        if (snprintf(cpus_path, sizeof(cpus_path), "%s/affected_cpus", policy_path) >=
+                (int)sizeof(cpus_path) ||
+            !util_read_line(cpus_path, line, sizeof(line))) {
+            if (snprintf(cpus_path, sizeof(cpus_path), "%s/related_cpus", policy_path) >=
+                    (int)sizeof(cpus_path) ||
+                !util_read_line(cpus_path, line, sizeof(line))) {
+                continue;
+            }
+        }
+
+        errno = 0;
+        char *end = NULL;
+        unsigned long cpu_index = strtoul(line, &end, 10);
+        if (errno != 0 || end == line) {
+            continue;
+        }
+
+        char package_path[PATH_BUFFER] = {0};
+        int16_t package = 0;
+
+        if (snprintf(package_path, sizeof(package_path), "%scpu%lu/topology/physical_package_id",
+                     cpu_dir, cpu_index) >= (int)sizeof(package_path) ||
+            !util_read_int16(package_path, &package) || package < 0 ||
+            package >= MAX_CPU_PACKAGES) {
+            continue;
+        }
+
+        uint32_t freq_khz = 0;
+        for (size_t i = 0; CPU_FREQ_FILES[i] != NULL; i++) {
+            char freq_path[PATH_BUFFER] = {0};
+
+            if (snprintf(freq_path, sizeof(freq_path), "%s/%s", policy_path, CPU_FREQ_FILES[i]) >=
+                (int)sizeof(freq_path)) {
+                continue;
+            }
+
+            if (util_read_uint32(freq_path, &freq_khz) && freq_khz > 0) {
+                break;
+            }
+            freq_khz = 0;
+        }
+
+        if (freq_khz == 0) {
+            continue;
+        }
+
+        double frequency = (double)freq_khz / KHZ_PER_GHZ;
+        if (frequency > cpus[package].frequency) {
+            cpus[package].frequency = frequency;
+        }
+        cpus[package].frequency_from_policy = true;
+        applied++;
+    }
+
+    if (closedir(dir) != 0) {
+        V_PRINTF("[ERROR] closedir %s failed: %s\n", policy_root, strerror(errno));
+    }
+
+    return applied;
+}
+
 static bool hw_cpu_is_online(const char *cpu_dir, const cpu_online_map_t *online_map,
                              const char *node_name)
 {
@@ -630,7 +851,7 @@ static void hw_cpu_process_core_node(const char *cpu_dir, const char *node_name,
             core_id);
     cpus[physical_package_id].threads++;
 
-    if (freq_available) {
+    if (freq_available && !cpus[physical_package_id].frequency_from_policy) {
         hw_get_cpu_freq(cpu_dir, cpus, physical_package_id, node_name);
     }
 }
@@ -665,7 +886,7 @@ static void hw_cpu_apply_single_core_fallback(const char *cpu_dir, cpu_data_t *c
         *packages = 1;
     }
 
-    if (freq_available) {
+    if (freq_available && !cpus[0].frequency_from_policy) {
         hw_get_cpu_freq(cpu_dir, cpus, 0, "cpu0");
     }
 }
