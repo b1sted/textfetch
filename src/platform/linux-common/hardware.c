@@ -23,14 +23,16 @@
 /* Temporary or pseudo-filesystems to ignore when summarizing disk space. */
 #ifdef __ANDROID__
 #define IGNORE_MOUNT_POINTS                                                                        \
-    {"/.",           "/apex",         "/bootstrap-apex",                                           \
-     "/data_mirror", "/linkerconfig", "/metadata",                                                 \
-     "/mnt",         "/odm",          "/product",                                                  \
-     "/system",      "/system_dlkm",  "/system_ext",                                               \
-     "/vendor",      "/vendor_dlkm",  NULL}
+    {                                                                                              \
+        "/.", "/apex", "/bootstrap-apex", "/data_mirror", "/linkerconfig", "/metadata", "/mnt",    \
+            "/odm", "/product", "/system", "/system_dlkm", "/system_ext", "/vendor",               \
+            "/vendor_dlkm", NULL                                                                   \
+    }
 #else
 #define IGNORE_MOUNT_POINTS                                                                        \
-    {"/.", "/boot", "/mnt/wslg/distro", "/run/user", "/var", "/apex", "/bootstrap-apex", NULL}
+    {                                                                                              \
+        "/.", "/boot", "/mnt/wslg/distro", "/run/user", "/var", "/apex", "/bootstrap-apex", NULL   \
+    }
 #endif
 
 /* Path for reading virtual memory usage. */
