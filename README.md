@@ -275,6 +275,8 @@ Requires a C99 compiler with a POSIX.1-2008 environment, GNU `make`, and the pla
 make
 ```
 
+Build artifacts are written under `build/` (`build/bin/textfetch`, `build/obj/`), so the source tree stays clean.
+
 ### Install from source
 
 ```bash
@@ -291,10 +293,10 @@ make install DESTDIR=/tmp/package PREFIX=/usr
 ### Usage
 
 ```bash
-./bin/textfetch
+./build/bin/textfetch
 ```
 
-Run `./bin/textfetch --help` for the full option list:
+Run `./build/bin/textfetch --help` for the full option list:
 
 | Option | Description |
 | --- | --- |
@@ -312,8 +314,8 @@ Note that `-h` selects human-readable sizes; use `--help` (there is no short for
 `-V` prints the build version and machine architecture:
 
 ```bash
-./bin/textfetch -V
-# textfetch v1.2.3 (x86_64)
+./build/bin/textfetch -V
+# textfetch v1.3.0 (x86_64)
 ```
 
 Override the version at build time with `make VERSION=<version>`; release builds derive it from the Git tag.
@@ -328,10 +330,11 @@ Color is enabled only when standard output is a terminal. Set `NO_COLOR` to any 
 
 ### Testing
 
-The project ships with a self-contained test suite that runs under AddressSanitizer and UndefinedBehaviorSanitizer (leak detection is enabled on Linux; Apple's ASan runtime does not support it):
+The project ships with a self-contained test suite. `make test` builds and runs the regular test binaries; `make leaks` rebuilds the suite under AddressSanitizer and UndefinedBehaviorSanitizer (leak detection is enabled on Linux; Apple's ASan runtime does not support it) and also runs the main binary under the sanitizers:
 
 ```bash
 make test
+make leaks
 ```
 
 Static analysis and formatting checks are available through `clang-format`, `clang-tidy`, and `cppcheck`:
@@ -340,7 +343,7 @@ Static analysis and formatting checks are available through `clang-format`, `cla
 make lint
 ```
 
-`make lint` checks formatting first, then runs both static analyzers. The `Tests and Linters` GitHub Actions workflow runs `make test`, `make leaks`, and `make lint`.
+`make lint` runs the mechanical style checks, then formatting, and finally both static analyzers. Missing analyzers are skipped for local development but fail the build when `CI=true`. The `Tests and Linters` GitHub Actions workflow runs `make test`, `make leaks`, and `make lint`.
 
 ### ARM CPU ID database
 
@@ -354,7 +357,7 @@ make arm-ids-check
 
 `make validate-ids` checks the database format, ordering, and duplicates. `make arm-ids-check` fails when the checked-in header does not match the database. The `ARM IDs` workflow runs both checks for pull requests, while the `Refresh ARM IDs` workflow periodically imports missing parts from the Linux kernel's `arch/arm64/include/asm/cputype.h`, opening a pull request against `dev`.
 
-Additional developer targets include `make dev`, `make leaks`, `make arm-ids`, `make arm-ids-check`, `make validate-ids`, `make format`, `make format-check`, and `make clean`.
+Additional developer targets include `make dev` (strict `-Werror` debug build), `make leaks`, `make style-check`, `make arm-ids`, `make arm-ids-check`, `make validate-ids`, `make format`, `make format-check`, and `make clean`.
 
 ## License
 
