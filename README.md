@@ -39,7 +39,7 @@ A minimal, fast system information tool with no third-party dependencies. Design
 <p align="center">
   <img src=".github/assets/demo.png" alt="textfetch demo" width="600"/>
   <br>
-  <em>textfetch v1.2.3 on macOS</em>
+  <em>textfetch v1.3.0 on macOS</em>
 </p>
 <br>
 
@@ -87,10 +87,10 @@ Battery (L21M4PD6): 100% (Full, Health: Good)
 | `CPU` | Model, physical cores (`C`), logical threads (`T`), and the highest available frequency. Missing topology or frequency details are omitted. |
 | `GPU` | GPU vendor and device name, with the PCI device ID on Linux. Linux names are resolved from `pci.ids`; the vendor falls back to `Generic GPU` when no matching entry is found. |
 | `RAM`, `Swap` | Used / total and percentage used. A system without swap shows `Unused`. |
-| `Disk (mount)` | Used / total, percentage used, and filesystem type. Each physical filesystem is shown once; pseudo, loop, FUSE, and EROFS mounts are skipped on Linux. |
+| `Disk (mount)` | Used / total, percentage used, and filesystem type. Each physical filesystem is shown once; pseudo, loop, FUSE, and EROFS mounts are skipped on Linux, and read-only/internal partitions are skipped on Android. |
 | `Battery (model)` | Charge percentage, power state, and health label. See [Battery health](#battery-health). |
 
-The `Processes` line includes the total number of threads in parentheses, so it is normally greater than or equal to the process count. If the two samples are inconsistent or the thread counter is unavailable, only the process count is shown. On Linux the thread total comes from the kernel task counter in `/proc/loadavg`; when that file is restricted (as on Android), the `sysinfo()` task counter is used instead. On macOS it is the sum of the thread counts reported for each process, with inaccessible processes contributing one thread as a lower bound.
+The `Processes` line includes the total number of threads in parentheses, so it is normally greater than or equal to the process count. If the two samples are inconsistent or the thread counter is unavailable, only the process count is shown. On Linux the thread total comes from the kernel task counter in `/proc/loadavg` (falling back to `sysinfo()` when `/proc` is unrestricted). On Android, where `/proc` uses `hidepid` and `/proc/loadavg` is restricted, only the visible process count is shown to avoid mixing per-user process counts with system-wide task totals. On macOS it is the sum of the thread counts reported for each process, with inaccessible processes contributing one thread as a lower bound.
 
 Fields are omitted when the underlying platform API does not expose the data. Run with `--verbose` to print diagnostics explaining why a value could not be read.
 
@@ -196,13 +196,13 @@ Download the package for your distribution and architecture from the [GitHub Rel
 
 ```bash
 # Debian / Ubuntu
-sudo apt install ./textfetch_1.2.3_*.deb
+sudo apt install ./textfetch_1.3.0_*.deb
 
 # Fedora / RHEL / openSUSE
-sudo dnf install ./textfetch-1.2.3.*.rpm
+sudo dnf install ./textfetch-1.3.0.*.rpm
 
 # Arch Linux
-sudo pacman -U ./textfetch-1.2.3-*.pkg.tar.zst
+sudo pacman -U ./textfetch-1.3.0-*.pkg.tar.zst
 ```
 
 </details>
@@ -229,7 +229,7 @@ pkg install textfetch
 Termux release files use a `textfetch-termux_` filename prefix so they are not confused with the native Linux packages, while the installed package name is `textfetch`:
 
 ```bash
-pkg install ./textfetch-termux_1.2.3_*.deb
+pkg install ./textfetch-termux_1.3.0_*.deb
 ```
 
 </details>
