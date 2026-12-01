@@ -40,6 +40,8 @@ static void test_sanitize_cpu_name(void)
     check_cpu_name("Intel Core i7-8700 with Radeon Graphics", "Intel Core i7-8700");
     check_cpu_name("Apple M1", "Apple M1");
     check_cpu_name("Unknown", "Unknown");
+    check_cpu_name("Generic x86-64 Processor", "Generic x86-64");
+    check_cpu_name("Next-Gen CPU", "Next-Gen");
     check_cpu_name("", "");
 
     hw_sanitize_cpu_name(NULL);
@@ -614,6 +616,76 @@ static void test_policy_current_freq_fallback(void)
     rmdir(root);
 }
 
+static void test_policy_frequency_domains(void)
+{
+    char template[] = "/tmp/textfetch-cpu-policy-domains-XXXXXX";
+    char *root = mkdtemp(template);
+    TEST_CHECK(root != NULL);
+    if (!root) {
+        return;
+    }
+
+    char cpu_dir[PATH_BUFFER];
+    snprintf(cpu_dir, sizeof(cpu_dir), "%s/", root);
+
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu0", "0", "0", NULL));
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu1", "0", "1", NULL));
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu2", "1", "0", NULL));
+
+    char path[PATH_BUFFER * 2];
+    snprintf(path, sizeof(path), "%scpufreq", cpu_dir);
+    TEST_CHECK(mkdir(path, 0700) == 0);
+
+    snprintf(path, sizeof(path), "%scpufreq/policy0", cpu_dir);
+    TEST_CHECK(mkdir(path, 0700) == 0);
+    snprintf(path, sizeof(path), "%scpufreq/policy0/affected_cpus", cpu_dir);
+    TEST_CHECK(fake_sysfs_write(path, "0 1\n"));
+    snprintf(path, sizeof(path), "%scpufreq/policy0/cpuinfo_max_freq", cpu_dir);
+    TEST_CHECK(fake_sysfs_write(path, "3500000"));
+
+    snprintf(path, sizeof(path), "%scpufreq/policy1", cpu_dir);
+    TEST_CHECK(mkdir(path, 0700) == 0);
+    snprintf(path, sizeof(path), "%scpufreq/policy1/related_cpus", cpu_dir);
+    TEST_CHECK(fake_sysfs_write(path, "2\n"));
+    snprintf(path, sizeof(path), "%scpufreq/policy1/cpuinfo_max_freq", cpu_dir);
+    TEST_CHECK(fake_sysfs_write(path, "2800000"));
+
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    uint8_t packages = 0;
+
+    memset(cpus, 0, sizeof(cpus));
+    memset(cpu_map, 0xFF, sizeof(cpu_map));
+
+    hw_parse_cpu_topology(cpu_dir, cpus, cpu_map, &packages);
+
+    TEST_INT_EQ(packages, 2);
+    TEST_CHECK(cpus[0].frequency > 3.49 && cpus[0].frequency < 3.51);
+    TEST_CHECK(cpus[1].frequency > 2.79 && cpus[1].frequency < 2.81);
+
+    snprintf(path, sizeof(path), "%scpufreq/policy1/cpuinfo_max_freq", cpu_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%scpufreq/policy1/related_cpus", cpu_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%scpufreq/policy1", cpu_dir);
+    rmdir(path);
+
+    snprintf(path, sizeof(path), "%scpufreq/policy0/cpuinfo_max_freq", cpu_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%scpufreq/policy0/affected_cpus", cpu_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%scpufreq/policy0", cpu_dir);
+    rmdir(path);
+
+    snprintf(path, sizeof(path), "%scpufreq", cpu_dir);
+    rmdir(path);
+
+    fake_sysfs_remove_cpu(cpu_dir, "cpu2", true, false);
+    fake_sysfs_remove_cpu(cpu_dir, "cpu1", true, false);
+    fake_sysfs_remove_cpu(cpu_dir, "cpu0", true, false);
+    rmdir(root);
+}
+
 static void test_cpu_fallback_without_nodes(void)
 {
     char template[] = "/tmp/textfetch-cpu-empty-XXXXXX";
@@ -709,6 +781,7 @@ int main(void)
     test_uniprocessor_without_topology();
     test_current_freq_fallback();
     test_policy_current_freq_fallback();
+    test_policy_frequency_domains();
     test_cpu_fallback_without_nodes();
     test_actual_cpu();
     test_actual_hardware();
