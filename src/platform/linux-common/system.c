@@ -11,6 +11,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <unistd.h>
 
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
@@ -89,7 +90,11 @@ static bool sys_read_total_threads(uint32_t *out_count)
 
     FILE *file = fopen(LOADAVG_PATH, "r");
     if (file == NULL) {
-        V_PRINTF("[ERROR] fopen %s failed: %s\n", LOADAVG_PATH, strerror(errno));
+        if (errno == EACCES || errno == EPERM) {
+            V_PRINTF("[INFO] %s is restricted: %s\n", LOADAVG_PATH, strerror(errno));
+        } else {
+            V_PRINTF("[ERROR] fopen %s failed: %s\n", LOADAVG_PATH, strerror(errno));
+        }
         return false;
     }
 
@@ -147,10 +152,19 @@ static void sys_get_task_stats(const uint32_t sysinfo_threads)
     }
 
     uint32_t total_threads = 0;
-    if (!sys_read_total_threads(&total_threads)) {
-        /* /proc/loadavg is restricted on Android; sysinfo() is still usable. */
+#if defined(__ANDROID__)
+    (void)sysinfo_threads;
+    /*
+     * Android mounts /proc with hidepid and blocks /proc/loadavg. Counting
+     * visible /proc entries gives only the caller's processes, whereas
+     * sysinfo.procs reports all kernel tasks system-wide.
+     */
+    sys_read_total_threads(&total_threads);
+#else
+    if (!sys_read_total_threads(&total_threads) && access("/proc/1", F_OK) == 0) {
         total_threads = sysinfo_threads;
     }
+#endif
 
     if (total_threads == 0) {
         return;
