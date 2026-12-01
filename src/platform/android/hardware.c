@@ -232,8 +232,11 @@ static void hw_get_cpu_freq(cpu_info_t *cpu)
     }
 
     if (max_freq_khz > 0) {
+        V_PRINTF("[INFO] Peak cpufreq clock: %" PRIu32 " kHz\n", max_freq_khz);
         snprintf(cpu->frequency, sizeof(cpu->frequency), " @ %.03f GHz",
                  (double)max_freq_khz / KHZ_PER_GHZ);
+    } else {
+        V_PRINTF("[WARNING] Could not read CPU frequency from cpufreq\n");
     }
 }
 
@@ -244,8 +247,11 @@ void hw_get_gpu_info(void)
 #else
     char gpu_name[LINE_BUFFER] = {0};
 
-    if (!hw_read_vulkan_renderer(gpu_name, sizeof(gpu_name))) {
+    if (hw_read_vulkan_renderer(gpu_name, sizeof(gpu_name))) {
+        V_PRINTF("[INFO] GPU detected via Vulkan: %s\n", gpu_name);
+    } else {
         hw_read_gpu_property(gpu_name, sizeof(gpu_name));
+        V_PRINTF("[INFO] GPU fallback via system property\n");
     }
 
     if (gpu_name[0] != '\0') {
