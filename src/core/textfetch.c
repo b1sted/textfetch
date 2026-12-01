@@ -26,6 +26,8 @@ int main(int argc, char *argv[])
                                            {"version", no_argument, NULL, 'V'},
                                            {0, 0, 0, 0}};
 
+    const char *prog_name = (argc > 0 && argv[0] != NULL) ? argv[0] : "textfetch";
+
     if (isatty(STDOUT_FILENO) && getenv("NO_COLOR") == NULL) {
         cfg_set_color(true);
     }
@@ -54,14 +56,14 @@ int main(int argc, char *argv[])
             cfg_set_color(false);
             break;
         case 1002:
-            ui_print_help(argv[0]);
+            ui_print_help(prog_name);
             exit(EXIT_SUCCESS);
         case 'V':
             ui_print_version(cfg_version_string);
             exit(EXIT_SUCCESS);
         default:
             fprintf(stderr, "[ERROR] Unknown option. Try '%s --help' for more information\n",
-                    argv[0]);
+                    prog_name);
             exit(EXIT_FAILURE);
         }
     }

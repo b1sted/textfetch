@@ -31,12 +31,12 @@
 /* Divisors used to convert raw bytes into larger capacities. */
 #define MEMORY_DIVISORS                                                                            \
     {                                                                                              \
-        1.0,                   /* B */                                                             \
-            1024.0,            /* KiB */                                                           \
-            1048576.0,         /* MiB */                                                           \
-            1073741824.0,      /* GiB */                                                           \
-            1099511627776.0,   /* TiB */                                                           \
-            1125899906842624.0 /* PiB */                                                           \
+        1.0,               /* B */                                                                 \
+        1024.0,            /* KiB */                                                               \
+        1048576.0,         /* MiB */                                                               \
+        1073741824.0,      /* GiB */                                                               \
+        1099511627776.0,   /* TiB */                                                               \
+        1125899906842624.0 /* PiB */                                                               \
     }
 
 /**
@@ -100,17 +100,22 @@ bool util_read_line(const char *path, char *out_buf, const size_t buf_size)
 
     fd = open(path, O_RDONLY);
     if (fd == -1) {
-        V_PRINTF("[ERROR] Failed to open %s file\n", path);
         goto cleanup;
     }
 
-    ssize_t bytes_read = read(fd, out_buf, buf_size - 1);
+    ssize_t bytes_read = 0;
+    do {
+        bytes_read = read(fd, out_buf, buf_size - 1);
+    } while (bytes_read < 0 && errno == EINTR);
+
     if (bytes_read > 0) {
         out_buf[bytes_read] = '\0';
         out_buf[strcspn(out_buf, "\n")] = '\0';
         ok = true;
-    } else {
-        V_PRINTF("[ERROR] Failed to read %s\n", path);
+    } else if (bytes_read < 0) {
+        if (errno != ENOENT && errno != EACCES && errno != ENODEV) {
+            V_PRINTF("[ERROR] Failed to read %s: %s\n", path, strerror(errno));
+        }
     }
 
 cleanup:
@@ -409,7 +414,7 @@ void util_format_size(double total_size, double used_size, char *out_buf, const 
         }
     }
 
-    snprintf(out_buf, buf_size, "%.*f %s / %.*f %s (%hhu%%)", precision, used_size,
+    snprintf(out_buf, buf_size, "%.*f %s / %.*f %s (%" PRIu8 "%%)", precision, used_size,
              memory_units[unit], precision, total_size, memory_units[unit], (uint8_t)usage_pct);
 }
 
