@@ -93,7 +93,6 @@ int capture_start(capture_job_t *job, const char *command, const char *arg)
             execlp(command, command, (char *)NULL);
         }
 
-        V_PRINTF("[ERROR] exec failed for %s: %s\n", command, strerror(errno));
         _exit(1);
     }
 
