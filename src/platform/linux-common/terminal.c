@@ -51,6 +51,39 @@ static bool term_is_shell_name(const char *name)
 }
 
 /**
+ * Checks whether a process name may hide a shell behind a launcher.
+ *
+ * Ordinary non-shell ancestors do not need their cmdline read. Shells do,
+ * because "sh -c ..." wrappers must be distinguished from interactive shells.
+ * Android launchers are included because they may keep their own comm name
+ * while executing a shell.
+ *
+ * @param comm Process name from /proc/<pid>/comm or /proc/<pid>/stat.
+ * @return true when the cmdline should be inspected.
+ */
+static bool term_may_wrap_shell(const char *comm)
+{
+    static const char *const wrappers[] = {"app_process", "app_process64", "linker", "linker64",
+                                           NULL};
+
+    if (term_is_shell_name(comm)) {
+        return true;
+    }
+
+    if (comm == NULL) {
+        return false;
+    }
+
+    for (size_t i = 0; wrappers[i] != NULL; i++) {
+        if (strcasecmp(comm, wrappers[i]) == 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
  * Reads the process name from /proc/<pid>/comm.
  *
  * Android restricts some /proc files even for processes that share a UID, but
@@ -127,7 +160,9 @@ static bool term_read_process_stat(const pid_t pid, char *out_name, const size_t
 
     fp = fopen(path, "r");
     if (fp == NULL) {
-        V_PRINTF("[ERROR] Failed to open %s: %s\n", path, strerror(errno));
+        if (errno != ENOENT && errno != EACCES) {
+            V_PRINTF("[ERROR] Failed to open %s: %s\n", path, strerror(errno));
+        }
         return false;
     }
 
@@ -293,6 +328,7 @@ typedef struct {
     char shell_name[TINY_BUFFER];
     char exe_path[PATH_BUFFER];
     bool have_exe;
+    bool prepared;
     bool pending;
 } term_shell_state_t;
 
@@ -329,7 +365,8 @@ static bool term_find_shell(pid_t *out_pid, char *out_name, const size_t name_si
             break;
         }
 
-        if (!term_read_cmdline(pid, cmdline_name, sizeof(cmdline_name), &interactive)) {
+        if (term_may_wrap_shell(comm_buf) &&
+            !term_read_cmdline(pid, cmdline_name, sizeof(cmdline_name), &interactive)) {
             cmdline_name[0] = '\0';
         }
 
@@ -400,11 +437,13 @@ static void term_describe_shell(const pid_t pid, const char *shell_name, char *o
     if (captured) {
         term_sanitize_name(version_buf);
         if (version_buf[0] != '\0') {
+            V_PRINTF("[INFO] Detected shell: %s\n", version_buf);
             snprintf(out_buf, buf_size, "%s", version_buf);
             return;
         }
     }
 
+    V_PRINTF("[WARNING] Failed to capture version of %s; using shell name\n", shell_name);
     snprintf(out_buf, buf_size, "%s", shell_name);
 }
 
@@ -413,12 +452,14 @@ void term_prepare_shell(void)
     pid_t pid = 0;
     char shell_name[TINY_BUFFER] = {0};
 
-    if (shell_state.pending) {
+    if (shell_state.prepared || shell_state.pending) {
         return;
     }
 
+    shell_state.prepared = true;
+
     if (!term_find_shell(&pid, shell_name, sizeof(shell_name))) {
-        V_PRINTF("[WARNING] shell was not found in the process tree\n");
+        V_PRINTF("[INFO] Shell not found in process tree; using $SHELL fallback\n");
         return;
     }
 
@@ -428,6 +469,7 @@ void term_prepare_shell(void)
         return;
     }
 
+    V_PRINTF("[INFO] Probing shell version for %s (pid %d)\n", shell_name, (int)pid);
     snprintf(shell_state.shell_name, sizeof(shell_state.shell_name), "%s", shell_name);
     shell_state.have_exe = term_read_exe(pid, shell_state.exe_path, sizeof(shell_state.exe_path));
     shell_state.pending = true;
@@ -448,6 +490,7 @@ void term_get_shell(char *out_buf, const size_t buf_size)
         bool have_exe = shell_state.have_exe;
         int result = 0;
 
+        shell_state.prepared = false;
         shell_state.pending = false;
         result = capture_finish(&shell_state.job, version_buf, sizeof(version_buf));
 
@@ -470,6 +513,8 @@ void term_get_shell(char *out_buf, const size_t buf_size)
             }
         }
 
+        V_PRINTF("[INFO] Resolved shell: %s\n",
+                 (resolved != NULL) ? resolved : shell_state.shell_name);
         snprintf(out_buf, buf_size, "%s", (resolved != NULL) ? resolved : shell_state.shell_name);
 
         shell_state.have_exe = false;
@@ -478,10 +523,17 @@ void term_get_shell(char *out_buf, const size_t buf_size)
         return;
     }
 
+    if (shell_state.prepared) {
+        shell_state.prepared = false;
+        return;
+    }
+
     pid_t pid = 0;
     char shell_name[TINY_BUFFER] = {0};
 
     if (term_find_shell(&pid, shell_name, sizeof(shell_name))) {
         term_describe_shell(pid, shell_name, out_buf, buf_size);
+    } else {
+        V_PRINTF("[INFO] Using fallback shell: %s\n", out_buf);
     }
 }

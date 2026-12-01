@@ -31,6 +31,19 @@ static void test_shell_names(void)
     TEST_CHECK(!term_is_shell_name("sudo"));
 }
 
+static void test_wrap_shell_detection(void)
+{
+    TEST_CHECK(term_may_wrap_shell("bash"));
+    TEST_CHECK(term_may_wrap_shell("sh"));
+    TEST_CHECK(term_may_wrap_shell("linker64"));
+    TEST_CHECK(term_may_wrap_shell("app_process64"));
+
+    TEST_CHECK(!term_may_wrap_shell("sudo"));
+    TEST_CHECK(!term_may_wrap_shell("tmux"));
+    TEST_CHECK(!term_may_wrap_shell(""));
+    TEST_CHECK(!term_may_wrap_shell(NULL));
+}
+
 static void test_process_stat(void)
 {
     char name[TINY_BUFFER] = {0};
@@ -102,6 +115,12 @@ static void test_prepare_shell(void)
 
     TEST_CHECK(strlen(buffer) > 0);
     TEST_STR_NOT_CONTAINS(buffer, "\n");
+    TEST_CHECK(!shell_state.prepared);
+    TEST_CHECK(!shell_state.pending);
+
+    shell_state.prepared = true;
+    term_get_shell(buffer, sizeof(buffer));
+    TEST_CHECK(!shell_state.prepared);
 }
 
 static void test_print_info(void)
@@ -121,6 +140,7 @@ static void test_print_info(void)
 int main(void)
 {
     test_shell_names();
+    test_wrap_shell_detection();
     test_process_stat();
     test_read_comm();
     test_cmdline();
