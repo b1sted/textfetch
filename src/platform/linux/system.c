@@ -17,47 +17,52 @@
 #include "sys_utils.h"
 
 /* Standard paths for accessing OS release information. */
-#define OS_RELEASE_PATH                                                                            \
-    {                                                                                              \
-        "/etc/os-release", "/usr/lib/os-release", NULL                                             \
-    }
+#define OS_RELEASE_PATH {"/etc/os-release", "/usr/lib/os-release", NULL}
 
 /* Paths corresponding to the device tree model string on ARM platforms. */
-#define DEVICE_MODEL_FILE                                                                          \
-    {                                                                                              \
-        "/proc/device-tree/model", "/sys/firmware/devicetree/base/model", NULL                     \
-    }
+#define DEVICE_MODEL_FILE {"/proc/device-tree/model", "/sys/firmware/devicetree/base/model", NULL}
 
 /* Placeholder or garbage DMI product family strings to ignore in the final output. */
 #define IGNORE_SYS_PRODUCT_FAMILY                                                                  \
-    {                                                                                              \
-        "00000000", "11111111", "All Series", "BDW", "CFL", "CHASSIS", "CNL", "Default String",    \
-            "Family", "Generic", "HSW", "ICL", "Invalid", "KBL", "LBG", "None", "Not Specified",   \
-            "SKL", "System Family", "TGL", "To Be Filled By O.E.M.", "Unknown", "Whiskey Lake",    \
-            NULL                                                                                   \
-    }
+    {"00000000",                                                                                   \
+     "11111111",                                                                                   \
+     "All Series",                                                                                 \
+     "BDW",                                                                                        \
+     "CFL",                                                                                        \
+     "CHASSIS",                                                                                    \
+     "CNL",                                                                                        \
+     "Default String",                                                                             \
+     "Family",                                                                                     \
+     "Generic",                                                                                    \
+     "HSW",                                                                                        \
+     "ICL",                                                                                        \
+     "Invalid",                                                                                    \
+     "KBL",                                                                                        \
+     "LBG",                                                                                        \
+     "None",                                                                                       \
+     "Not Specified",                                                                              \
+     "SKL",                                                                                        \
+     "System Family",                                                                              \
+     "TGL",                                                                                        \
+     "To Be Filled By O.E.M.",                                                                     \
+     "Unknown",                                                                                    \
+     "Whiskey Lake",                                                                               \
+     NULL}
 
 /* Vendor names mapped to their preferred short acronyms. */
 #define LONGEST_VENDOR_NAMES                                                                       \
-    {                                                                                              \
-        {"ASUSTeK COMPUTER INC.", "ASUS"}, {"Micro-Star International Co., Ltd.", "MSI"},          \
-        {                                                                                          \
-            "Hewlett-Packard", "HP"                                                                \
-        }                                                                                          \
-    }
+    {{"ASUSTeK COMPUTER INC.", "ASUS"},                                                            \
+     {"Micro-Star International Co., Ltd.", "MSI"},                                                \
+     {"Hewlett-Packard", "HP"}}
 
 /* Corporate suffixes and garbage words to be stripped from vendor names. */
 #define GARBAGE_IN_VENDOR_NAME                                                                     \
-    {                                                                                              \
-        "Technology", "Corporation", "Computer", "Foundation", "Electronics", "Inc.", "Co., Ltd.", \
-            "Ltd.", NULL                                                                           \
-    }
+    {"Technology", "Corporation", "Computer", "Foundation", "Electronics",                         \
+     "Inc.",       "Co., Ltd.",   "Ltd.",     NULL}
 
 /* Specific vendor acronyms and brands that must remain fully capitalized. */
 #define ALLCAPS_VENDOR_NAMES                                                                       \
-    {                                                                                              \
-        "ASUS", "AYANEO", "AYN", "CHUWI", "GPD", "HP", "LG", "MSI", "ONEXPLAYER", "TECHO", NULL    \
-    }
+    {"ASUS", "AYANEO", "AYN", "CHUWI", "GPD", "HP", "LG", "MSI", "ONEXPLAYER", "TECHO", NULL}
 
 /* Sysfs DMI tables used to construct the full hardware marketing model name. */
 #define SYS_VENDOR_PATH "/sys/class/dmi/id/sys_vendor"
@@ -133,6 +138,8 @@ void sys_get_distro(char *out_buf, const size_t buf_size)
         goto cleanup;
     }
 
+    out_buf[0] = '\0';
+
     char line[LINE_BUFFER] = {0};
     while (fgets(line, sizeof(line), fp)) {
         char *delim = strchr(line, '=');
@@ -168,6 +175,11 @@ void sys_get_distro(char *out_buf, const size_t buf_size)
 
     fclose(fp);
     fp = NULL;
+
+    if (out_buf[0] == '\0') {
+        snprintf(out_buf, buf_size, "%s %s", sys_data.sysname, sys_data.machine);
+        goto cleanup;
+    }
 
     size_t len = strlen(out_buf);
     snprintf(out_buf + len, buf_size - len, " %s", sys_data.machine);
@@ -219,11 +231,13 @@ void sys_get_model_name(char *out_buf, const size_t buf_size)
     hw_sanitize_vendor_name(vendor_buf, sizeof(vendor_buf));
     hw_remove_vendor_from_model(vendor_buf, name_buf);
 
-    if (is_family_value_garbage) {
-        snprintf(out_buf, buf_size, "%s %s", vendor_buf, name_buf);
+    if (is_family_value_garbage || family_buf[0] == '\0' ||
+        hw_contains_case_insensitive(name_buf, family_buf)) {
+        snprintf(out_buf, buf_size, "%s%s%s", vendor_buf,
+                 (vendor_buf[0] != '\0' && name_buf[0] != '\0') ? " " : "", name_buf);
     } else {
-        snprintf(out_buf, buf_size, "%s %s %s", vendor_buf,
-                 hw_contains_case_insensitive(name_buf, family_buf) ? "" : family_buf, name_buf);
+        snprintf(out_buf, buf_size, "%s%s%s%s%s", vendor_buf, (vendor_buf[0] != '\0') ? " " : "",
+                 family_buf, (name_buf[0] != '\0') ? " " : "", name_buf);
     }
 }
 
@@ -263,7 +277,7 @@ static void hw_sanitize_vendor_name(char *vendor_name, const size_t vendor_size)
         return;
     }
 
-    const char *vendor_pairs[][2] = LONGEST_VENDOR_NAMES;
+    const char *const vendor_pairs[][2] = LONGEST_VENDOR_NAMES;
     uint8_t vendor_pairs_count = sizeof(vendor_pairs) / sizeof(vendor_pairs[0]);
 
     const char *short_vendor_name =
