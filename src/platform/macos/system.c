@@ -171,6 +171,60 @@ static const char *sys_get_os_name(void)
     return "macOS";
 }
 
+#if MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_X_VERSION_10_9
+/**
+ * Checks whether a property list file contains a string as raw bytes.
+ *
+ * Binary and XML property lists store ASCII keys verbatim, so a substring
+ * search can prove that a model entry is absent without building the full
+ * CoreFoundation object graph. This is only used as a fast negative check
+ * before the real lookup.
+ *
+ * @param path Path to the property list.
+ * @param key String to search for.
+ * @return true when the key bytes are present.
+ */
+static bool plist_contains_key(const char *path, const char *key)
+{
+    int fd = -1;
+    struct stat sb = {0};
+    void *ptr = MAP_FAILED;
+    bool found = false;
+    size_t key_len = 0;
+
+    if (!path || !key || key[0] == '\0') {
+        return false;
+    }
+
+    key_len = strlen(key);
+
+    fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return false;
+    }
+
+    if (fstat(fd, &sb) == -1 || sb.st_size <= 0) {
+        goto cleanup;
+    }
+
+    ptr = mmap(NULL, (size_t)sb.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (ptr == MAP_FAILED) {
+        goto cleanup;
+    }
+
+    found = (memmem(ptr, (size_t)sb.st_size, key, key_len) != NULL);
+
+cleanup:
+    if (ptr != MAP_FAILED) {
+        munmap(ptr, (size_t)sb.st_size);
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    return found;
+}
+#endif
+
 void sys_get_model_name(char *out_buf, const size_t buf_size)
 {
     /* At least one character plus the terminating NUL is required. */
@@ -192,13 +246,24 @@ void sys_get_model_name(char *out_buf, const size_t buf_size)
 #if MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_X_VERSION_10_9
     const char *path = "/System/Library/PrivateFrameworks/ServerInformation.framework/"
                        "Versions/A/Resources/en.lproj/SIMachineAttributes.plist";
+    const char *fallback_path = "/System/Library/PrivateFrameworks/ServerInformation.framework/"
+                                "Versions/A/Resources/English.lproj/SIMachineAttributes.plist";
+
+    /*
+     * Virtual Macs are normally absent from the physical model database.
+     * Check the raw file first so an entry added by Apple in a future release
+     * still wins over the early return.
+     */
+    if (strncmp(out_buf, "Virtual", sizeof("Virtual") - 1) == 0 &&
+        !plist_contains_key(path, out_buf) && !plist_contains_key(fallback_path, out_buf)) {
+        return;
+    }
 
     CFPropertyListRef plist = create_plist_from_file(path);
 
     if (!plist) {
         /* Fallback for different localized folder naming conventions */
-        path = "/System/Library/PrivateFrameworks/ServerInformation.framework/"
-               "Versions/A/Resources/English.lproj/SIMachineAttributes.plist";
+        path = fallback_path;
         V_PRINTF("[INFO] %s: trying fallback path: %s\n", __func__, path);
         plist = create_plist_from_file(path);
     }
