@@ -12,6 +12,14 @@
 /* The platform sources only need the shared data block. */
 sys_internal_data_t sys_data;
 
+/*
+ * DMI vendor helpers are compiled only on non-ARM Linux targets. Match that
+ * guard here so the test builds on aarch64, riscv, and powerpc as well.
+ */
+#if !(defined(__arm__) || defined(__aarch64__) || defined(__riscv) || defined(__powerpc__))
+#define TF_HAS_DMI_TESTS 1
+#endif
+
 /* Include the translation unit to exercise its static helpers directly. */
 // NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../../src/platform/linux/system.c"
@@ -50,9 +58,12 @@ static void test_get_model_name(void)
     sys_get_model_name(buffer, sizeof(buffer));
     TEST_CHECK(strlen(buffer) < sizeof(buffer));
 
+#if defined(TF_HAS_DMI_TESTS)
     TEST_CHECK(sys_is_portable() == true || sys_is_portable() == false);
+#endif
 }
 
+#if defined(TF_HAS_DMI_TESTS)
 static void test_family_garbage(void)
 {
     char empty[] = "";
@@ -134,16 +145,19 @@ static void test_contains_case_insensitive(void)
     TEST_CHECK(!hw_contains_case_insensitive(NULL, "Yoga"));
     TEST_CHECK(!hw_contains_case_insensitive("ThinkBook 14", NULL));
 }
+#endif
 
 int main(void)
 {
     test_system_init();
     test_get_distro();
     test_get_model_name();
+#if defined(TF_HAS_DMI_TESTS)
     test_family_garbage();
     test_sanitize_vendor();
     test_remove_vendor_from_model();
     test_contains_case_insensitive();
+#endif
 
     return test_finish("linux_system");
 }
