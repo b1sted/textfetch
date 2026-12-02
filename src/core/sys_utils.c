@@ -659,6 +659,16 @@ static tree_forest_t *util_parse_ids_span(const char *data, size_t size, size_t 
             continue;
         }
 
+        /*
+         * Device lines below an unwanted vendor can never be stored, so skip
+         * them before parsing their identifier and name. On filtered parses
+         * this avoids most of the per-line work for large databases such as
+         * pci.ids.
+         */
+        if (indent != 0 && branch == NULL) {
+            continue;
+        }
+
         const char *token = line + indent;
         uint16_t id = 0;
 
@@ -666,11 +676,11 @@ static tree_forest_t *util_parse_ids_span(const char *data, size_t size, size_t 
             continue;
         }
 
-        size_t name_len = 0;
-        const char *name = util_parse_ids_name(token, line_end, &name_len);
-
         if (indent == 0) {
             if (util_ids_vendor_is_wanted(queries, query_count, found, id)) {
+                size_t name_len = 0;
+                const char *name = util_parse_ids_name(token, line_end, &name_len);
+
                 branch = tree_create_node_n(id, name, name_len);
                 if (branch) {
                     tree_add_to_forest(ids_forest, branch);
@@ -678,8 +688,11 @@ static tree_forest_t *util_parse_ids_span(const char *data, size_t size, size_t 
             } else {
                 branch = NULL;
             }
-        } else if (branch && util_ids_device_is_wanted(queries, query_count, found, branch->id, id,
-                                                       &remaining)) {
+        } else if (util_ids_device_is_wanted(queries, query_count, found, branch->id, id,
+                                             &remaining)) {
+            size_t name_len = 0;
+            const char *name = util_parse_ids_name(token, line_end, &name_len);
+
             tree_add_child_n(branch, id, name, name_len);
         }
 
