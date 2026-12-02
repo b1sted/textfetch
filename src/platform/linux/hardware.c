@@ -1025,7 +1025,9 @@ static void hw_parse_x86_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
         }
     }
 }
+#endif
 
+#if defined(__i386__) || defined(__x86_64__) || defined(TF_TEST)
 /**
  * Removes a standalone word and its adjacent separator from a CPU model string.
  *
