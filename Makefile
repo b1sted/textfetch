@@ -27,6 +27,8 @@ endif
 CPPFLAGS ?=
 override CPPFLAGS += -DAPP_VERSION=\"$(VERSION_NUMBER)\"
 CFLAGS ?=
+OPT ?= -O3
+PROFILE ?= 0
 LDFLAGS ?=
 LDLIBS ?=
 
@@ -36,8 +38,11 @@ MANDIR ?= $(PREFIX)/share/man/man1
 
 COMMON_CFLAGS := -std=c99 -Wall -Wextra -Wshadow -Wstrict-prototypes \
 	-Wmissing-prototypes -Wvla -pedantic -fno-common
-RELEASE_CFLAGS := $(COMMON_CFLAGS) -O3 -DNDEBUG -ffunction-sections \
+RELEASE_CFLAGS := $(COMMON_CFLAGS) $(OPT) -DNDEBUG -ffunction-sections \
 	-fdata-sections
+ifeq ($(PROFILE),1)
+RELEASE_CFLAGS += -DTF_PROFILE
+endif
 DEV_CFLAGS := $(COMMON_CFLAGS) -g -O0 -DDEBUG -Werror -Wconversion \
 	-Wsign-conversion -Wcast-qual -Wwrite-strings -Wformat=2 -Wundef \
 	-Wpointer-arith -Wmissing-declarations
@@ -101,10 +106,18 @@ RELEASE_OBJDIR := $(OBJ_DIR)/rel
 DEV_OBJDIR := $(OBJ_DIR)/dev
 LEAKS_OBJDIR := $(OBJ_DIR)/asan
 
+ifeq ($(PROFILE),1)
+RELEASE_OBJDIR := $(OBJ_DIR)/profile
+endif
+
 TEST_BINDIR := $(BIN_DIR)/tests
 
 TARGET := $(BIN_DIR)/textfetch
 TARGET_DEV := $(BIN_DIR)/textfetch-dev
+
+ifeq ($(PROFILE),1)
+TARGET := $(BIN_DIR)/textfetch-profile
+endif
 TARGET_LEAKS := $(BIN_DIR)/textfetch-leaks
 VERSION_STAMP := $(OBJ_DIR)/.version
 

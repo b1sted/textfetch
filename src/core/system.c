@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include "system.h"
 
 #include <inttypes.h>
@@ -7,6 +9,7 @@
 #include <string.h>
 
 #include "defs.h"
+#include "profile.h"
 #include "sys_utils.h"
 #include "ui.h"
 
@@ -19,20 +22,20 @@ void sys_print_header(void)
 {
     char username[SYS_USER_MAX] = {0};
 
-    sys_get_identity(username, SYS_USER_MAX);
+    TF_PROFILE_SCOPE("sys.identity", sys_get_identity(username, SYS_USER_MAX));
     ui_render_header(username, sys_data.nodename);
 }
 
 void sys_print_info(void)
 {
     char os_buf[LINE_BUFFER] = {0};
-    sys_get_distro(os_buf, LINE_BUFFER);
+    TF_PROFILE_SCOPE("sys.distro", sys_get_distro(os_buf, LINE_BUFFER));
 
     char device_buf[LINE_BUFFER] = {0};
-    sys_get_model_name(device_buf, LINE_BUFFER);
+    TF_PROFILE_SCOPE("sys.model", sys_get_model_name(device_buf, LINE_BUFFER));
 
     char uptime_buf[LINE_BUFFER] = {0};
-    sys_format_uptime(uptime_buf, LINE_BUFFER);
+    TF_PROFILE_SCOPE("sys.uptime", sys_format_uptime(uptime_buf, LINE_BUFFER));
 
     char procs_buf[SMALL_BUFFER] = {0};
     if (sys_data.threads > 0) {
