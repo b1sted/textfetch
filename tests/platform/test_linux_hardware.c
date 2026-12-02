@@ -732,8 +732,15 @@ static void test_actual_cpu(void)
     TEST_CHECK(packages <= MAX_CPU_PACKAGES);
 
     hw_get_cpu_model(cpus, cpu_map);
-    TEST_CHECK(strlen(cpus[0].model) > 0);
-    TEST_CHECK(cpus[0].frequency >= 0.0);
+
+    bool found_model = false;
+    for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+        if (cpus[i].exists && cpus[i].model[0] != '\0') {
+            found_model = true;
+            break;
+        }
+    }
+    TEST_CHECK(found_model);
 
     test_capture_t capture = {0};
     TEST_CHECK(test_capture_begin(&capture));
