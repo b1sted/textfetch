@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -9,6 +11,7 @@
 #include "config.h"
 #include "hardware.h"
 #include "pal/terminal_os.h"
+#include "profile.h"
 #include "sys_utils.h"
 #include "system.h"
 #include "terminal.h"
@@ -69,15 +72,15 @@ int main(int argc, char *argv[])
     }
 
     /* Start the shell probe before the slower system and hardware scans. */
-    term_prepare_shell();
+    TF_PROFILE_SCOPE("term.prepare", term_prepare_shell());
 
-    sys_init();
-    sys_print_header();
-    sys_print_info();
+    TF_PROFILE_SCOPE("sys.init", sys_init());
+    TF_PROFILE_SCOPE("sys.header", sys_print_header());
+    TF_PROFILE_SCOPE("sys.info", sys_print_info());
 
-    term_print_info();
+    TF_PROFILE_SCOPE("term.info", term_print_info());
 
-    hw_print_info();
+    TF_PROFILE_SCOPE("hw.info", hw_print_info());
 
     return 0;
 }
