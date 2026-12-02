@@ -127,7 +127,7 @@ LEAKS_OBJS := $(SRCS:%.c=$(LEAKS_OBJDIR)/%.o)
 DEPS := $(RELEASE_OBJS:.o=.d) $(DEV_OBJS:.o=.d) $(LEAKS_OBJS:.o=.d)
 
 TEST_CPPFLAGS := -Iinclude -Itests/support -Itests/support/stubs
-TEST_CFLAGS := -std=c99 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L
+TEST_CFLAGS := -std=c99 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -DTF_TEST
 
 ifeq ($(UNAME_S),Darwin)
 	TEST_CFLAGS += -D_DARWIN_C_SOURCE
@@ -312,7 +312,7 @@ lint: style-check format-check
 		for src in $(LINT_TESTS) $(LINT_TEST_SUPPORT); do \
 			echo "$(CLANG_TIDY) $$src"; \
 			$(CLANG_TIDY) --quiet "$$src" -- -Iinclude -Itests/support \
-				-Itests/support/stubs -std=c99 -D_POSIX_C_SOURCE=200809L || exit 1; \
+				-Itests/support/stubs -std=c99 -D_POSIX_C_SOURCE=200809L -DTF_TEST || exit 1; \
 		done; \
 	elif [ "$${CI:-}" = "true" ]; then \
 		echo "error: $(CLANG_TIDY) is required in CI" >&2; \

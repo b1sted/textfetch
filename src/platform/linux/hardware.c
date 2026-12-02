@@ -39,10 +39,13 @@
 
 /* Array of paths to search for the pci.ids database file. */
 #define PCI_IDS_PATHS                                                                              \
-    {                                                                                              \
-        "/var/lib/pciutils/pci.ids", "/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids",       \
-            "/usr/share/pci.ids", "/opt/homebrew/share/pci.ids", "pci.ids", NULL                   \
-    }
+    {"/var/lib/pciutils/pci.ids",                                                                  \
+     "/usr/share/hwdata/pci.ids",                                                                  \
+     "/usr/share/misc/pci.ids",                                                                    \
+     "/usr/share/pci.ids",                                                                         \
+     "/opt/homebrew/share/pci.ids",                                                                \
+     "pci.ids",                                                                                    \
+     NULL}
 
 /* Base directories in sysfs and procfs for hardware enumeration. */
 #define SYS_CPU_DIR "/sys/devices/system/cpu/"
@@ -1022,7 +1025,9 @@ static void hw_parse_x86_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
         }
     }
 }
+#endif
 
+#if defined(__i386__) || defined(__x86_64__) || defined(TF_TEST)
 /**
  * Removes a standalone word and its adjacent separator from a CPU model string.
  *
