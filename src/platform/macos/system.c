@@ -31,6 +31,7 @@
 #include "capture.h"
 #include "defs.h"
 #include "sys_utils.h"
+#include "system.h"
 
 #if MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_VERSION_11_0
 /* Multiplier to convert clock_gettime_nsec_np nanosecond ticks into seconds. */
