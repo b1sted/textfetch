@@ -16,10 +16,34 @@ void ui_render_header(const char *username, const char *nodename);
  * Prints a labeled system property formatted nicely.
  * Example output: "OS: Debian GNU/Linux"
  *
+ * When deferred output is active, the formatted line is appended to an
+ * internal buffer instead of being written to stdout immediately.
+ *
  * @param label The property name (e.g., "OS", "Kernel").
  * @param information The property value.
  */
 void ui_print_info(const char *label, const char *information);
+
+/**
+ * Starts buffering ui_print_info() output.
+ *
+ * Any previously buffered but unflushed content is discarded.
+ */
+void ui_defer_begin(void);
+
+/**
+ * Stops buffering ui_print_info() output.
+ *
+ * Subsequent calls print directly to stdout. The buffered content is kept
+ * until ui_defer_flush() is called.
+ */
+void ui_defer_end(void);
+
+/**
+ * Writes the buffered ui_print_info() output to stdout and releases any
+ * dynamically allocated buffer storage.
+ */
+void ui_defer_flush(void);
 
 /**
  * Displays the usage instructions and available command-line options.
