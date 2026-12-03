@@ -81,7 +81,7 @@ Battery (L21M4PD6): 100% (Full, Health: Good)
 | `Device` | System or device model. Omitted when the platform exposes no model name. |
 | `Kernel` | Kernel release string. |
 | `Uptime` | Time elapsed since boot. |
-| `Processes` | Process count and total thread count reported by the kernel; the thread count is omitted when unavailable. |
+| `Processes` | Process count and total thread count reported by the kernel; the thread count is omitted when unavailable. When only system-wide data is available, a `Threads` line replaces it. |
 | `Shell` | Active interactive shell and version, resolved through the ancestor process chain. Falls back to `$SHELL` when no shell can be identified or queried. |
 | `Locale` | Active locale, preferring `LC_ALL`, `LC_CTYPE`, and `LANG`; on macOS CoreFoundation provides the graphical-session fallback. |
 | `CPU` | Model, physical cores (`C`), logical threads (`T`), and the highest available frequency. Missing topology or frequency details are omitted. |
@@ -90,7 +90,7 @@ Battery (L21M4PD6): 100% (Full, Health: Good)
 | `Disk (mount)` | Used / total, percentage used, and filesystem type. Each physical filesystem is shown once; pseudo, loop, FUSE, and EROFS mounts are skipped on Linux, and read-only/internal partitions are skipped on Android. |
 | `Battery (model)` | Charge percentage, power state, and health label. See [Battery health](#battery-health). |
 
-The `Processes` line includes the total number of threads in parentheses, so it is normally greater than or equal to the process count. If the two samples are inconsistent or the thread counter is unavailable, only the process count is shown. On Linux the thread total comes from the kernel task counter in `/proc/loadavg` (falling back to `sysinfo()` when `/proc` is unrestricted). On Android, where `/proc` uses `hidepid` and `/proc/loadavg` is restricted, only the visible process count is shown to avoid mixing per-user process counts with system-wide task totals. On macOS it is the sum of the thread counts reported for each process, with inaccessible processes contributing one thread as a lower bound.
+The `Processes` line includes the total number of threads in parentheses, so it is normally greater than or equal to the process count. If the two samples are inconsistent or the thread counter is unavailable, only the process count is shown. On Linux the thread total comes from the kernel task counter in `/proc/loadavg` (falling back to `sysinfo()` when `/proc` is unrestricted). On Android, `/proc` uses `hidepid` and `/proc/loadavg` is restricted for ordinary apps, so full counters are used only when they are actually readable, for example when `textfetch` runs as root or from an `adb shell`. Otherwise the partial process count is omitted and a separate `Threads` line reports the system-wide task total from `sysinfo()`. Since `sysinfo.procs` is a 16-bit field, a value at its limit is shown as `65535+` rather than as an exact count. On macOS it is the sum of the thread counts reported for each process, with inaccessible processes contributing one thread as a lower bound.
 
 Fields are omitted when the underlying platform API does not expose the data. Run with `--verbose` to print diagnostics explaining why a value could not be read.
 
