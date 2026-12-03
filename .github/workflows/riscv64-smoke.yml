@@ -1,0 +1,322 @@
+name: Linux RISC-V 64 Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: "Repository with textfetch source (owner/name)"
+        required: false
+        default: "b1sted/textfetch"
+        type: string
+      source_ref:
+        description: "Branch or tag to check out (empty = repository default)"
+        required: false
+        default: ""
+        type: string
+      runner:
+        description: "RISC-V 64 runner label (hosted or self-hosted)"
+        required: false
+        default: "ubuntu-24.04-riscv"
+        type: string
+      run_tests:
+        description: "Build and run the textfetch unit test suite"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: textfetch-linux-riscv64-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REPORT_DIR: results/linux-riscv64-smoke
+  BIN: build/bin/textfetch
+
+jobs:
+  riscv64-smoke:
+    name: riscv64-smoke
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04-riscv' }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout textfetch source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.source_repository || 'b1sted/textfetch' }}
+          ref: ${{ inputs.source_ref || '' }}
+          fetch-depth: 0
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+
+      - name: Ensure toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v cc >/dev/null 2>&1 ||
+             ! command -v make >/dev/null 2>&1 ||
+             ! command -v python3 >/dev/null 2>&1 ||
+             ! command -v script >/dev/null 2>&1 ||
+             ! command -v file >/dev/null 2>&1 ||
+             ! command -v lscpu >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends \
+              build-essential python3 bsdutils file util-linux
+          fi
+
+      - name: Host, kernel, ISA, and toolchain info
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          {
+            echo "=== uname ==="
+            uname -a
+            echo "=== os-release ==="
+            cat /etc/os-release 2>/dev/null || true
+            echo "=== lscpu ==="
+            lscpu 2>/dev/null || true
+            echo "=== /proc/cpuinfo ==="
+            cat /proc/cpuinfo 2>/dev/null || true
+            echo "=== RISC-V ISA / features ==="
+            grep -m1 -E '^(isa|Features)' /proc/cpuinfo 2>/dev/null || true
+            echo "=== CPU count ==="
+            nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true
+            echo "=== cache topology (cpu0) ==="
+            for idx in /sys/devices/system/cpu/cpu0/cache/index*; do
+              [ -d "$idx" ] || continue
+              echo "-- $(basename "$idx") --"
+              for f in level type size coherency_line_size \
+                       ways_of_associativity number_of_sets shared_cpu_list; do
+                [ -r "$idx/$f" ] && echo "$f: $(cat "$idx/$f")"
+              done
+            done
+            echo "=== cpufreq ==="
+            for p in /sys/devices/system/cpu/cpufreq/policy*; do
+              [ -d "$p" ] || continue
+              echo "$(basename "$p"): cpus=$(cat "$p/related_cpus" 2>/dev/null || true) min=$(cat "$p/cpuinfo_min_freq" 2>/dev/null || true) max=$(cat "$p/cpuinfo_max_freq" 2>/dev/null || true) gov=$(cat "$p/scaling_governor" 2>/dev/null || true)"
+            done
+            echo "=== THP / NUMA / swap ==="
+            cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || echo "thp: unavailable"
+            cat /sys/devices/system/node/online 2>/dev/null || echo "numa: unavailable"
+            cat /proc/swaps 2>/dev/null || true
+            free -h 2>/dev/null || true
+            df -hT 2>/dev/null || true
+            echo "=== toolchain ==="
+            cc --version 2>/dev/null || true
+            make --version 2>/dev/null | head -n 1 || true
+            python3 --version 2>/dev/null || true
+            ldd --version 2>&1 | head -n 1 || true
+            getconf PAGESIZE 2>/dev/null || true
+            echo "=== source ==="
+            git rev-parse HEAD 2>/dev/null || true
+            git describe --tags --always 2>/dev/null || true
+          } | tee "$REPORT_DIR/host.txt"
+
+      - name: Build release binary
+        run: |
+          set -euo pipefail
+          make clean
+          make -j"$(nproc)" 2>&1 | tee "$REPORT_DIR/build.txt"
+          file "$BIN" | tee "$REPORT_DIR/file.txt"
+
+      - name: Verify program output and CLI contract
+        run: |
+          set -uo pipefail
+          LOG="$REPORT_DIR/smoke.txt"
+          : > "$LOG"
+          FAILS=0
+
+          record_fail() {
+            echo "FAIL: $*" | tee -a "$LOG"
+            FAILS=$((FAILS + 1))
+          }
+          record_note() {
+            echo "NOTE: $*" | tee -a "$LOG"
+          }
+
+          check_ok0() {
+            local rc=0
+            "$@" >/dev/null 2>"$REPORT_DIR/stderr.txt" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              record_fail "expected exit 0, got $rc: $*"
+              cat "$REPORT_DIR/stderr.txt" >> "$LOG"
+            fi
+          }
+
+          check_fail1() {
+            local rc=0
+            local out=""
+            out="$("$@" 2>"$REPORT_DIR/stderr.txt")" || rc=$?
+            if [ "$rc" -ne 1 ]; then
+              record_fail "expected exit 1, got $rc: $*"
+            fi
+            if [ -n "$out" ]; then
+              record_fail "stdout not empty on expected error: $*"
+            fi
+            if [ ! -s "$REPORT_DIR/stderr.txt" ]; then
+              record_fail "stderr empty on expected error: $*"
+            fi
+          }
+
+          # Version and architecture.
+          "$BIN" -V | tee "$REPORT_DIR/version.txt"
+          grep -Eq '^textfetch v[0-9]+\.[0-9]+' "$REPORT_DIR/version.txt" ||
+            record_fail "-V does not start with 'textfetch v<version>'"
+          if ! grep -q "($(uname -m))" "$REPORT_DIR/version.txt"; then
+            record_fail "-V does not report the native machine '$(uname -m)'"
+          fi
+
+          # Help and normal option paths.
+          "$BIN" --help > "$REPORT_DIR/help.txt" 2>&1
+          grep -q 'Usage:' "$REPORT_DIR/help.txt" ||
+            record_fail "--help does not contain Usage:"
+          for opt in --human-readable --kibibytes --mebibytes --gibibytes \
+                     --verbose --no-color --help --version; do
+            grep -q -- "$opt" "$REPORT_DIR/help.txt" ||
+              record_fail "--help does not document $opt"
+          done
+          check_ok0 "$BIN" --version
+          check_ok0 "$BIN" -h
+          check_ok0 "$BIN" -k
+          check_ok0 "$BIN" -m
+          check_ok0 "$BIN" -g
+          check_ok0 "$BIN" --no-color
+          check_fail1 "$BIN" --definitely-invalid
+
+          # Full human-readable output.
+          "$BIN" --no-color > "$REPORT_DIR/output.txt" 2> "$REPORT_DIR/output.err"
+          if [ ! -s "$REPORT_DIR/output.txt" ]; then
+            record_fail "--no-color produced empty stdout"
+          fi
+          if grep -q "$(printf '\033')" "$REPORT_DIR/output.txt"; then
+            record_fail "--no-color emitted ANSI escapes"
+          fi
+          if ! head -n 1 "$REPORT_DIR/output.txt" | grep -Eq '^[^@[:space:]]+@[^[:space:]]+$'; then
+            record_fail "first line is not user@host"
+          fi
+          if ! sed -n '2p' "$REPORT_DIR/output.txt" | grep -Eq '^[-]+$'; then
+            record_fail "second line is not the dashed separator"
+          fi
+
+          # Required fields. Optional/unsupported fields are allowed to be
+          # absent because the platform may not expose them.
+          for field in OS Kernel Uptime Processes CPU RAM Swap; do
+            if ! grep -q "^$field: " "$REPORT_DIR/output.txt"; then
+              record_fail "required field missing: $field"
+            fi
+          done
+          for field in Device Locale Shell GPU Disk Battery; do
+            if ! grep -q "^$field" "$REPORT_DIR/output.txt"; then
+              record_note "optional field not exposed: $field"
+            fi
+          done
+          if ! grep -Eq '^RAM: .*%' "$REPORT_DIR/output.txt"; then
+            record_fail "RAM line does not contain a usage percentage"
+          fi
+
+          # Piped output must never contain ANSI escapes.
+          "$BIN" > "$REPORT_DIR/piped.txt" 2> "$REPORT_DIR/piped.err"
+          if grep -q "$(printf '\033')" "$REPORT_DIR/piped.txt"; then
+            record_fail "piped output emitted ANSI escapes"
+          fi
+
+          # Fixed units.
+          for unit in k m g; do
+            "$BIN" "-$unit" --no-color > "$REPORT_DIR/unit-$unit.txt" \
+              2> "$REPORT_DIR/unit-$unit.err" || record_fail "-$unit failed"
+          done
+          grep -Eq '^RAM: .*KiB' "$REPORT_DIR/unit-k.txt" ||
+            record_fail "-k did not produce KiB"
+          grep -Eq '^RAM: .*MiB' "$REPORT_DIR/unit-m.txt" ||
+            record_fail "-m did not produce MiB"
+          grep -Eq '^RAM: .*GiB' "$REPORT_DIR/unit-g.txt" ||
+            record_fail "-g did not produce GiB"
+
+          # Verbose diagnostics belong on stderr.
+          "$BIN" -v --no-color > "$REPORT_DIR/verbose.out" 2> "$REPORT_DIR/verbose.err"
+          if [ ! -s "$REPORT_DIR/verbose.out" ]; then
+            record_fail "-v produced empty stdout"
+          fi
+          if [ -s "$REPORT_DIR/verbose.err" ]; then
+            cat "$REPORT_DIR/verbose.err" >> "$LOG"
+          else
+            record_note "-v produced no diagnostics on this host"
+          fi
+
+          # PTY color behavior.
+          if command -v script >/dev/null 2>&1; then
+            script -q -e -c "$BIN" /dev/null > "$REPORT_DIR/tty_default.out" 2>&1 ||
+              record_fail "PTY default run failed"
+            script -q -e -c "$BIN --no-color" /dev/null > "$REPORT_DIR/tty_nocolor.out" 2>&1 ||
+              record_fail "PTY --no-color run failed"
+            script -q -e -c "NO_COLOR=1 $BIN" /dev/null > "$REPORT_DIR/tty_env_nocolor.out" 2>&1 ||
+              record_fail "PTY NO_COLOR=1 run failed"
+            script -q -e -c "NO_COLOR='' $BIN" /dev/null > "$REPORT_DIR/tty_env_empty.out" 2>&1 ||
+              record_fail "PTY NO_COLOR='' run failed"
+
+            if ! grep -q "$(printf '\033')" "$REPORT_DIR/tty_default.out"; then
+              record_fail "PTY default output has no ANSI escapes"
+            fi
+            if grep -q "$(printf '\033')" "$REPORT_DIR/tty_nocolor.out"; then
+              record_fail "--no-color emitted ANSI escapes in PTY"
+            fi
+            if grep -q "$(printf '\033')" "$REPORT_DIR/tty_env_nocolor.out"; then
+              record_fail "NO_COLOR=1 emitted ANSI escapes in PTY"
+            fi
+            if grep -q "$(printf '\033')" "$REPORT_DIR/tty_env_empty.out"; then
+              record_fail "NO_COLOR='' emitted ANSI escapes in PTY"
+            fi
+          else
+            record_note "script(1) is unavailable; PTY color checks skipped"
+          fi
+
+          rm -f "$REPORT_DIR"/tty_*.out "$REPORT_DIR"/unit-*.err \
+                "$REPORT_DIR"/piped.err "$REPORT_DIR"/output.err
+
+          if [ "$FAILS" -ne 0 ]; then
+            echo "Smoke checks failed: $FAILS" | tee -a "$LOG"
+            exit 1
+          fi
+          echo "Smoke checks: ALL OK" | tee -a "$LOG"
+
+      - name: Unit tests
+        if: ${{ inputs.run_tests }}
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" test 2>&1 | tee "$REPORT_DIR/test.txt"
+
+      - name: Publish summary
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "## textfetch RISC-V 64 smoke"
+            for sec in \
+              "$REPORT_DIR/host.txt:Host, kernel, ISA, and toolchain" \
+              "$REPORT_DIR/version.txt:Version" \
+              "$REPORT_DIR/output.txt:textfetch output" \
+              "$REPORT_DIR/smoke.txt:Smoke checks" \
+              "$REPORT_DIR/test.txt:Unit tests"; do
+              fpath="${sec%%:*}"
+              ftitle="${sec#*:}"
+              if [ -s "$fpath" ]; then
+                echo "### $ftitle"
+                echo '<details><summary>show</summary>'
+                echo ""
+                echo '```text'
+                sed -n '1,220p' "$fpath"
+                echo '```'
+                echo "</details>"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload RISC-V smoke report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: textfetch-linux-riscv64-smoke-${{ github.run_number }}
+          path: results/linux-riscv64-smoke/
+          if-no-files-found: ignore
+          retention-days: 14
