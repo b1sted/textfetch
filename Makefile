@@ -172,7 +172,7 @@ TEST_SRCS_test_system := tests/core/test_system.c tests/support/test_stubs.c \
 TEST_SRCS_test_terminal := tests/core/test_terminal.c \
 	src/platform/posix/terminal.c src/core/ui.c src/core/config.c
 TEST_SRCS_test_posix_system := tests/platform/test_posix_system.c \
-	src/platform/posix/system.c src/core/config.c
+	src/core/config.c
 TEST_SRCS_test_android_system := tests/platform/test_android_system.c \
 	src/core/config.c
 TEST_SRCS_test_cli := tests/core/test_cli.c
@@ -197,6 +197,7 @@ TEST_SRCS_test_macos_hardware := tests/platform/test_macos_hardware.c \
 # Those files are prerequisites, but must not be compiled a second time.
 TEST_DEPS_test_android_system := src/platform/android/system.c \
 	src/platform/android/hardware.c
+TEST_DEPS_test_posix_system := src/platform/posix/system.c
 TEST_DEPS_test_linux_system := src/platform/linux/system.c
 TEST_DEPS_test_linux_terminal := src/platform/linux-common/terminal.c
 TEST_DEPS_test_linux_hardware := src/platform/linux/hardware.c
@@ -218,6 +219,7 @@ FORMAT_FILES := $(shell find src include tests -type f \
 ifeq ($(STATIC),1)
 	ifeq ($(UNAME_S),Linux)
 		RELEASE_LDFLAGS += -static
+		override CPPFLAGS += -DTF_STATIC
 	else
 		$(warning STATIC=1 is supported only on Linux; ignoring)
 	endif
