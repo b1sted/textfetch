@@ -52,6 +52,7 @@ static void test_print_info(void)
     snprintf(sys_data.release, sizeof(sys_data.release), "%s", "6.1.0-test");
     sys_data.procs = 123;
     sys_data.threads = 0;
+    sys_data.threads_system_wide = false;
 
     char *output = capture_void_call(sys_print_info);
     TEST_CHECK(output != NULL);
@@ -72,6 +73,7 @@ static void test_print_info_without_device(void)
     snprintf(sys_data.release, sizeof(sys_data.release), "%s", "6.1.0-test");
     sys_data.procs = 1;
     sys_data.threads = 0;
+    sys_data.threads_system_wide = false;
 
     char *output = capture_void_call(sys_print_info);
     TEST_CHECK(output != NULL);
@@ -91,6 +93,7 @@ static void test_print_info_zero_processes(void)
     snprintf(sys_data.release, sizeof(sys_data.release), "%s", "6.1.0-test");
     sys_data.procs = 0;
     sys_data.threads = 0;
+    sys_data.threads_system_wide = false;
 
     char *output = capture_void_call(sys_print_info);
     TEST_CHECK(output != NULL);
@@ -106,6 +109,7 @@ static void test_print_info_with_threads(void)
     snprintf(sys_data.release, sizeof(sys_data.release), "%s", "6.1.0-test");
     sys_data.procs = 123;
     sys_data.threads = 456;
+    sys_data.threads_system_wide = false;
 
     char *output = capture_void_call(sys_print_info);
     TEST_CHECK(output != NULL);
@@ -117,6 +121,27 @@ static void test_print_info_with_threads(void)
     free(output);
 }
 
+static void test_print_info_system_wide_threads(void)
+{
+    cfg_set_color(false);
+    stubs_reset();
+
+    snprintf(sys_data.release, sizeof(sys_data.release), "%s", "6.1.0-test");
+    sys_data.procs = 0;
+    sys_data.threads = 9723;
+    sys_data.threads_system_wide = true;
+
+    char *output = capture_void_call(sys_print_info);
+    TEST_CHECK(output != NULL);
+    TEST_STR_EQ(output, "OS: TestOS x86_64\n"
+                        "Device: Test Device\n"
+                        "Kernel: 6.1.0-test\n"
+                        "Uptime: 1 days, 02:03:04\n"
+                        "Threads: 9723 (system-wide)\n");
+    TEST_STR_NOT_CONTAINS(output, "Processes:");
+    free(output);
+}
+
 int main(void)
 {
     test_hardware_order();
@@ -125,6 +150,7 @@ int main(void)
     test_print_info_without_device();
     test_print_info_zero_processes();
     test_print_info_with_threads();
+    test_print_info_system_wide_threads();
 
     return test_finish("system");
 }

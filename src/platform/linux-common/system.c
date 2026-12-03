@@ -135,10 +135,15 @@ static bool sys_read_total_threads(uint32_t *out_count)
  * Populates the process and thread counters.
  *
  * A process is a top-level /proc entry, while threads are all kernel tasks and
- * therefore include one thread per process. Android denies access to
- * /proc/loadavg, so the 16-bit task counter from sysinfo() is used as a
- * fallback. If the counters are unavailable they stay at zero and the core
- * omits the thread count from the output.
+ * therefore include one thread per process. Full counters are available only
+ * when both /proc/loadavg and the process list are visible. Running as root or
+ * from an adb shell makes them readable, so the normal path needs no extra
+ * probe or helper process.
+ *
+ * Android mounts /proc with hidepid and blocks /proc/loadavg for ordinary
+ * apps. There the visible process count and the system-wide task counter are
+ * not comparable, so the task counter is reported alone instead of being
+ * paired with a partial process count.
  *
  * @param sysinfo_threads Task total reported by sysinfo(), or zero.
  */
@@ -146,38 +151,49 @@ static void sys_get_task_stats(const uint32_t sysinfo_threads)
 {
     sys_data.procs = 0;
     sys_data.threads = 0;
+    sys_data.threads_system_wide = false;
 
+    uint32_t total_threads = 0;
+    bool have_total = sys_read_total_threads(&total_threads);
+    bool full_proc = (access("/proc/1", F_OK) == 0);
+
+    if (have_total && full_proc) {
+        if (!sys_count_processes(&sys_data.procs)) {
+            return;
+        }
+
+        /* Every process has at least one thread; a smaller total means that the
+         * process list and the task counter were sampled at different times. */
+        if (total_threads >= sys_data.procs) {
+            sys_data.threads = total_threads;
+        } else {
+            V_PRINTF("[ERROR] inconsistent task counters: %" PRIu32 " processes, %" PRIu32
+                     " threads\n",
+                     sys_data.procs, total_threads);
+        }
+        return;
+    }
+
+#if defined(__ANDROID__)
+    /*
+     * Without full /proc access, only sysinfo() exposes a system-wide task
+     * count. Report it on its own; counting visible /proc entries here would
+     * mix the caller's processes with the whole system.
+     */
+    (void)full_proc;
+    if (sysinfo_threads > 0) {
+        sys_data.threads = sysinfo_threads;
+        sys_data.threads_system_wide = true;
+    }
+#else
     if (!sys_count_processes(&sys_data.procs)) {
         return;
     }
 
-    uint32_t total_threads = 0;
-#if defined(__ANDROID__)
-    (void)sysinfo_threads;
-    /*
-     * Android mounts /proc with hidepid and blocks /proc/loadavg. Counting
-     * visible /proc entries gives only the caller's processes, whereas
-     * sysinfo.procs reports all kernel tasks system-wide.
-     */
-    sys_read_total_threads(&total_threads);
-#else
-    if (!sys_read_total_threads(&total_threads) && access("/proc/1", F_OK) == 0) {
-        total_threads = sysinfo_threads;
+    if (full_proc && sysinfo_threads > 0 && sysinfo_threads >= sys_data.procs) {
+        sys_data.threads = sysinfo_threads;
     }
 #endif
-
-    if (total_threads == 0) {
-        return;
-    }
-
-    /* Every process has at least one thread; a smaller total means that the
-     * process list and the task counter were sampled at different times. */
-    if (total_threads >= sys_data.procs) {
-        sys_data.threads = total_threads;
-    } else {
-        V_PRINTF("[ERROR] inconsistent task counters: %" PRIu32 " processes, %" PRIu32 " threads\n",
-                 sys_data.procs, total_threads);
-    }
 }
 
 void sys_init(void)
