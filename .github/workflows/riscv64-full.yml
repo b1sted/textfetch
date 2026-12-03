@@ -16,7 +16,7 @@ on:
       baseline_ref:
         description: "Git ref for the A/B baseline (empty = skip A/B)"
         required: false
-        default: "v1.3.0"
+        default: "v1.2.3"
         type: string
       ab_rounds:
         description: "Alternating A/B rounds per target"
@@ -187,19 +187,54 @@ jobs:
             valgrind --version 2>/dev/null || true
           } | tee "$REPORT_DIR/tools.txt"
 
-      - name: Style, format, and static analysis (reported)
+      - name: Style, format, and static analysis
         run: |
           set -uo pipefail
-          rc=0
-          make style-check 2>&1 | tee "$REPORT_DIR/style-check.txt" || rc=1
+          style_rc=0
+          lint_rc=0
+
+          make style-check 2>&1 | tee "$REPORT_DIR/style-check.txt" || style_rc=1
+
+          # The repository is formatted with clang-format 18. Do not report a
+          # false failure when the distro ships a different major version.
+          clang_format_ok=0
           if command -v clang-format >/dev/null 2>&1 &&
-             command -v cppcheck >/dev/null 2>&1; then
-            make lint 2>&1 | tee "$REPORT_DIR/lint.txt" || true
-          else
-            echo "clang-format/cppcheck unavailable; lint skipped" \
-              | tee "$REPORT_DIR/lint.txt"
+             clang-format --version | grep -q 'version 18\.'; then
+            clang_format_ok=1
           fi
-          if [ "$rc" -ne 0 ]; then
+          if [ "$clang_format_ok" -eq 1 ]; then
+            make format-check 2>&1 | tee "$REPORT_DIR/format-check.txt" \
+              || style_rc=1
+          else
+            echo "clang-format 18 not available; skipping format-check" \
+              | tee "$REPORT_DIR/format-check.txt"
+          fi
+
+          if command -v clang-tidy >/dev/null 2>&1 ||
+             command -v cppcheck >/dev/null 2>&1; then
+            # `make lint` depends on format-check. If clang-format 18 is not
+            # available, neutralise only that dependency; clang-tidy and
+            # cppcheck still run and their status is recorded below.
+            # CI=false only lets the Makefile skip an unavailable analyzer;
+            # whichever analyzer is present still reports real failures.
+            if [ "$clang_format_ok" -eq 1 ]; then
+              CI=false make lint 2>&1 | tee "$REPORT_DIR/lint.txt" || lint_rc=1
+            else
+              CI=false make lint CLANG_FORMAT=true 2>&1 \
+                | tee "$REPORT_DIR/lint.txt" || lint_rc=1
+            fi
+            if [ "$lint_rc" -ne 0 ]; then
+              echo fail > "$REPORT_DIR/lint.status"
+            else
+              echo pass > "$REPORT_DIR/lint.status"
+            fi
+          else
+            echo "clang-tidy/cppcheck unavailable; lint skipped" \
+              | tee "$REPORT_DIR/lint.txt"
+            echo skip > "$REPORT_DIR/lint.status"
+          fi
+
+          if [ "$style_rc" -ne 0 ]; then
             echo fail > "$REPORT_DIR/style.status"
           else
             echo pass > "$REPORT_DIR/style.status"
@@ -397,17 +432,52 @@ jobs:
           import json
           import os
           import statistics
+          import subprocess
           import sys
+          import tempfile
           import time
 
           binary = os.path.abspath(sys.argv[1])
           output = sys.argv[2]
           rss_divisor = 1024.0 if sys.platform == "darwin" else 1.0
+          time_bin = "/usr/bin/time"
+
+
+          def peak_rss_kib(args, samples=5):
+              # os.wait4() reports the high-water mark of the whole process
+              # tree, so ru_maxrss includes this Python interpreter (~7.5 MiB).
+              # Measure the real textfetch peak RSS with GNU time instead.
+              if not (os.path.exists(time_bin) and os.access(time_bin, os.X_OK)):
+                  return []
+              values = []
+              for _ in range(samples):
+                  fd, path = tempfile.mkstemp(prefix="tf-rss-", suffix=".txt")
+                  os.close(fd)
+                  try:
+                      subprocess.run(
+                          [time_bin, "-f", "%M", "-o", path, binary] + args,
+                          stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,
+                          check=True,
+                      )
+                      with open(path, encoding="utf-8") as handle:
+                          for line in reversed(handle.read().splitlines()):
+                              line = line.strip()
+                              if line.isdigit():
+                                  values.append(float(line) / rss_divisor)
+                                  break
+                  except (OSError, subprocess.CalledProcessError):
+                      pass
+                  finally:
+                      try:
+                          os.unlink(path)
+                      except OSError:
+                          pass
+              return values
 
 
           def measure(args, count, warmup=5):
               walls = []
-              rss = []
               utime = []
               stime = []
               devnull = os.open(os.devnull, os.O_WRONLY)
@@ -426,12 +496,12 @@ jobs:
                       if run < warmup:
                           continue
                       walls.append((time.perf_counter() - start) * 1000.0)
-                      rss.append(usage.ru_maxrss / rss_divisor)
                       utime.append(usage.ru_utime * 1000.0)
                       stime.append(usage.ru_stime * 1000.0)
               finally:
                   os.close(devnull)
 
+              rss = peak_rss_kib(args)
               ordered = sorted(walls)
               return {
                   "runs": count,
@@ -441,8 +511,9 @@ jobs:
                   "wall_ms_p90": ordered[int(0.9 * (len(ordered) - 1))],
                   "wall_ms_max": max(walls),
                   "wall_ms_stdev": statistics.pstdev(walls) if len(walls) > 1 else 0.0,
-                  "maxrss_kib_median": statistics.median(rss),
-                  "maxrss_kib_max": max(rss),
+                  "maxrss_kib_median": statistics.median(rss) if rss else None,
+                  "maxrss_kib_max": max(rss) if rss else None,
+                  "rss_source": time_bin + " -f %M" if rss else "unavailable",
                   "utime_ms_median": statistics.median(utime),
                   "stime_ms_median": statistics.median(stime),
               }
@@ -607,60 +678,139 @@ jobs:
           import json
           import os
           import statistics
+          import subprocess
           import sys
+          import tempfile
           import time
 
-          binary = os.path.abspath(sys.argv[1])
-          output = sys.argv[2]
-          rounds = 50
-          warmup = 10
-          walls = []
-          rss = []
-          utime = []
-          stime = []
+          report = sys.argv[1]
+          rounds = int(sys.argv[2])
+          warmup = int(sys.argv[3])
+          names = sys.argv[4:]
+          bins = [(name, os.path.join(report, f"textfetch-{name}")) for name in names]
+          if not bins:
+              raise SystemExit("no variants to benchmark")
+
+          time_bin = "/usr/bin/time"
+
+
+          def peak_rss_kib(path, samples=3):
+              # ru_maxrss from os.wait4() includes this Python process and
+              # overstates the real textfetch RSS. Use GNU time per variant.
+              if not (os.path.exists(time_bin) and os.access(time_bin, os.X_OK)):
+                  return []
+              values = []
+              for _ in range(samples):
+                  fd, tmp = tempfile.mkstemp(prefix="tf-rss-", suffix=".txt")
+                  os.close(fd)
+                  try:
+                      subprocess.run(
+                          [time_bin, "-f", "%M", "-o", tmp, path, "--no-color"],
+                          stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,
+                          check=True,
+                      )
+                      with open(tmp, encoding="utf-8") as handle:
+                          for line in reversed(handle.read().splitlines()):
+                              line = line.strip()
+                              if line.isdigit():
+                                  values.append(float(line))
+                                  break
+                  except (OSError, subprocess.CalledProcessError):
+                      pass
+                  finally:
+                      try:
+                          os.unlink(tmp)
+                      except OSError:
+                          pass
+              return values
+
+
+          samples = {name: [] for name, _ in bins}
+          utimes = {name: [] for name, _ in bins}
+          stimes = {name: [] for name, _ in bins}
           devnull = os.open(os.devnull, os.O_WRONLY)
           try:
               for run in range(rounds + warmup):
-                  start = time.perf_counter()
-                  pid = os.fork()
-                  if pid == 0:
-                      os.dup2(devnull, 1)
-                      os.dup2(devnull, 2)
-                      os.execv(binary, [binary, "--no-color"])
-                  _, status, usage = os.wait4(pid, 0)
-                  code = os.waitstatus_to_exitcode(status)
-                  if code != 0:
-                      raise SystemExit(f"{binary} exited with {code}")
-                  if run < warmup:
-                      continue
-                  walls.append((time.perf_counter() - start) * 1000.0)
-                  rss.append(usage.ru_maxrss)
-                  utime.append(usage.ru_utime * 1000.0)
-                  stime.append(usage.ru_stime * 1000.0)
+                  # Alternate the whole order each round so a drifting runner
+                  # does not systematically favour whichever variant is first.
+                  order = bins if run % 2 == 0 else list(reversed(bins))
+                  for name, path in order:
+                      start = time.perf_counter()
+                      pid = os.fork()
+                      if pid == 0:
+                          os.dup2(devnull, 1)
+                          os.dup2(devnull, 2)
+                          os.execv(path, [path, "--no-color"])
+                      _, status, usage = os.wait4(pid, 0)
+                      if os.waitstatus_to_exitcode(status) != 0:
+                          raise SystemExit(f"{path} exited with a failure")
+                      if run >= warmup:
+                          samples[name].append(
+                              (time.perf_counter() - start) * 1000.0
+                          )
+                          utimes[name].append(usage.ru_utime * 1000.0)
+                          stimes[name].append(usage.ru_stime * 1000.0)
           finally:
               os.close(devnull)
 
-          ordered = sorted(walls)
-          data = {
-              "binary": binary,
-              "runs": rounds,
-              "warmup": warmup,
-              "wall_ms_median": statistics.median(walls),
-              "wall_ms_min": min(walls),
-              "wall_ms_p90": ordered[int(0.9 * (len(ordered) - 1))],
-              "wall_ms_max": max(walls),
-              "maxrss_kib_median": statistics.median(rss),
-              "utime_ms_median": statistics.median(utime),
-              "stime_ms_median": statistics.median(stime),
-          }
-          with open(output, "w", encoding="utf-8") as handle:
-              json.dump(data, handle, indent=2)
-              handle.write("\n")
-          print(json.dumps(data, indent=2))
+          rows = []
+          for name, path in bins:
+              values = samples[name]
+              ordered = sorted(values)
+              rss = peak_rss_kib(path)
+              data = {
+                  "binary": path,
+                  "runs": rounds,
+                  "warmup": warmup,
+                  "wall_ms_median": statistics.median(values),
+                  "wall_ms_min": min(values),
+                  "wall_ms_p90": ordered[int(0.9 * (len(ordered) - 1))],
+                  "wall_ms_max": max(values),
+                  "maxrss_kib_median": statistics.median(rss) if rss else None,
+                  "maxrss_kib_max": max(rss) if rss else None,
+                  "rss_source": time_bin + " -f %M" if rss else "unavailable",
+                  "utime_ms_median": statistics.median(utimes[name]),
+                  "stime_ms_median": statistics.median(stimes[name]),
+              }
+              with open(
+                  os.path.join(report, f"bench-{name}.json"),
+                  "w",
+                  encoding="utf-8",
+              ) as handle:
+                  json.dump(data, handle, indent=2)
+                  handle.write("\n")
+              rows.append((name, data))
+
+          baseline_name = next(
+              (name for name, _ in rows if name == "default"), rows[0][0]
+          )
+          baseline = next(
+              data["wall_ms_median"] for name, data in rows
+              if name == baseline_name
+          )
+          print(
+              f"rounds={rounds}, warmup={warmup}, alternating round-robin "
+              f"over {len(rows)} variants"
+          )
+          print(
+              f"{'variant':<10}{'median':>10}{'min':>9}{'p90':>9}"
+              f"{'RSS KiB':>10}{'vs ' + baseline_name:>12}"
+          )
+          for name, data in rows:
+              delta = (data["wall_ms_median"] / baseline - 1.0) * 100.0
+              rss = data["maxrss_kib_median"]
+              rss_text = f"{rss:.0f}" if isinstance(rss, (int, float)) else "n/a"
+              print(
+                  f"{name:<10}{data['wall_ms_median']:>10.3f}"
+                  f"{data['wall_ms_min']:>9.3f}{data['wall_ms_p90']:>9.3f}"
+                  f"{rss_text:>10}{delta:>11.1f}%"
+              )
           PY
 
           VARIANT_ROOT="$(mktemp -d)"
           : > "$REPORT_DIR/variants.txt"
+          rm -f "$REPORT_DIR"/bench-*.json "$REPORT_DIR"/ab-variants.txt
           variants=(default o2 os lto noplt static)
           if command -v clang >/dev/null 2>&1; then
             variants+=(clang)
@@ -671,6 +821,14 @@ jobs:
             mkdir -p "$dir"
             git archive HEAD | tar -x -C "$dir"
             echo "=== variant: $variant ===" | tee -a "$REPORT_DIR/variants.txt"
+
+            # On RISC-V GCC, -fno-plt is a no-op and yields a byte-identical
+            # default binary, so benchmarking it only adds noise.
+            if [ "$variant" = "noplt" ] && [ "$(uname -m)" = "riscv64" ]; then
+              echo "noplt: skipped on riscv64 (-fno-plt is a no-op)" \
+                | tee -a "$REPORT_DIR/variants.txt"
+              continue
+            fi
 
             args=(-j"$(nproc)")
             case "$variant" in
@@ -697,45 +855,37 @@ jobs:
               file "$dir/build/bin/textfetch"
               size "$dir/build/bin/textfetch" 2>/dev/null || true
             } | tee -a "$REPORT_DIR/variants.txt"
-
-            python3 "$REPORT_DIR/measure_full.py" \
-              "$dir/build/bin/textfetch" "$REPORT_DIR/bench-$variant.json" \
-              | tee -a "$REPORT_DIR/variants.txt"
           done
 
-          python3 - "$REPORT_DIR" <<'PY' | tee "$REPORT_DIR/ab-variants.txt"
-          import glob
-          import json
-          import os
-          import sys
+          default_sha=""
+          if [ -x "$REPORT_DIR/textfetch-default" ]; then
+            default_sha="$(
+              sha256sum "$REPORT_DIR/textfetch-default" | awk '{print $1}'
+            )"
+          fi
 
-          report = sys.argv[1]
-          rows = []
-          for path in sorted(glob.glob(os.path.join(report, "bench-*.json"))):
-              name = os.path.basename(path)[len("bench-"):-len(".json")]
-              with open(path, encoding="utf-8") as handle:
-                  data = json.load(handle)
-              rows.append((name, data))
+          bench_variants=()
+          for variant in "${variants[@]}"; do
+            bin="$REPORT_DIR/textfetch-$variant"
+            [ -x "$bin" ] || continue
+            sha="$(sha256sum "$bin" | awk '{print $1}')"
+            echo "sha256 $variant: $sha" | tee -a "$REPORT_DIR/variants.txt"
+            if [ "$variant" != "default" ] && [ -n "$default_sha" ] &&
+               [ "$sha" = "$default_sha" ]; then
+              echo "$variant: identical to default (skipped)" \
+                | tee -a "$REPORT_DIR/variants.txt"
+              continue
+            fi
+            bench_variants+=("$variant")
+          done
 
-          if not rows:
-              raise SystemExit(0)
-
-          baseline = next(
-              (data["wall_ms_median"] for name, data in rows if name == "default"),
-              rows[0][1]["wall_ms_median"],
-          )
-          print(
-              f"{'variant':<10}{'median':>10}{'min':>9}{'p90':>9}"
-              f"{'RSS KiB':>10}{'vs default':>12}"
-          )
-          for name, data in rows:
-              delta = (data["wall_ms_median"] / baseline - 1.0) * 100.0
-              print(
-                  f"{name:<10}{data['wall_ms_median']:>10.3f}"
-                  f"{data['wall_ms_min']:>9.3f}{data['wall_ms_p90']:>9.3f}"
-                  f"{data['maxrss_kib_median']:>10.0f}{delta:>11.1f}%"
-              )
-          PY
+          if [ "${#bench_variants[@]}" -eq 0 ]; then
+            echo "no build variants available for benchmarking" \
+              > "$REPORT_DIR/ab-variants.txt"
+          else
+            python3 "$REPORT_DIR/measure_full.py" "$REPORT_DIR" 50 10 \
+              "${bench_variants[@]}" | tee "$REPORT_DIR/ab-variants.txt"
+          fi
 
       - name: Alternating A/B baseline comparison
         if: ${{ inputs.run_ab }}
@@ -745,29 +895,57 @@ jobs:
         run: |
           set -uo pipefail
           if [ -z "${BASELINE_REF:-}" ]; then
-            echo "baseline_ref is empty; A/B skipped" > "$REPORT_DIR/ab.txt"
+            msg="baseline_ref is empty; A/B skipped"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
             exit 0
           fi
           if ! git rev-parse --verify "${BASELINE_REF}^{commit}" >/dev/null 2>&1; then
-            echo "baseline ref not found: $BASELINE_REF; A/B skipped" \
-              > "$REPORT_DIR/ab.txt"
+            msg="baseline ref not found: $BASELINE_REF; A/B skipped"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            exit 0
+          fi
+
+          BASE_SHA=$(git rev-parse --verify "${BASELINE_REF}^{commit}")
+          HEAD_SHA=$(git rev-parse HEAD)
+          if [ "$BASE_SHA" = "$HEAD_SHA" ]; then
+            msg="A/B skipped: baseline resolves to current commit"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
             exit 0
           fi
 
           BASELINE_DIR="$(mktemp -d)"
           if ! git archive "$BASELINE_REF" | tar -x -C "$BASELINE_DIR"; then
-            echo "cannot export baseline ref: $BASELINE_REF; A/B skipped" \
-              > "$REPORT_DIR/ab.txt"
+            msg="cannot export baseline ref: $BASELINE_REF; A/B skipped"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
             exit 0
           fi
           if ! make -C "$BASELINE_DIR" -j"$(nproc)" \
                > "$REPORT_DIR/ab-baseline-build.txt" 2>&1; then
-            echo "baseline build failed; A/B skipped" > "$REPORT_DIR/ab.txt"
+            msg="baseline build failed; A/B skipped"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
             exit 0
           fi
 
           cp "$BASELINE_DIR/build/bin/textfetch" "$REPORT_DIR/ab-baseline"
           cp "$BIN" "$REPORT_DIR/ab-current"
+
+          BASELINE_BIN_SHA="$(
+            sha256sum "$REPORT_DIR/ab-baseline" | awk '{print $1}'
+          )"
+          CURRENT_BIN_SHA="$(
+            sha256sum "$REPORT_DIR/ab-current" | awk '{print $1}'
+          )"
+          if [ "$BASELINE_BIN_SHA" = "$CURRENT_BIN_SHA" ]; then
+            msg="A/B skipped: ab-baseline and ab-current binaries are identical (sha256 $BASELINE_BIN_SHA)"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            exit 0
+          fi
 
           python3 - "$REPORT_DIR" "$AB_ROUNDS" <<'PY' | tee "$REPORT_DIR/ab.txt"
           import os
@@ -983,12 +1161,17 @@ jobs:
               row = data.get(target)
               if not row:
                   continue
+              rss = row.get("maxrss_kib_median")
+              rss_text = f"{rss:.0f}" if isinstance(rss, (int, float)) else "n/a"
               print(
                   f"{target:<10}{row['runs']:>6}{row['wall_ms_median']:>11.3f}"
                   f"{row['wall_ms_min']:>9.3f}{row['wall_ms_p90']:>9.3f}"
-                  f"{row['maxrss_kib_median']:>10.0f}"
+                  f"{rss_text:>10}"
                   f"{row['utime_ms_median']:>10.3f}{row['stime_ms_median']:>10.3f}"
               )
+          source = data.get("full", {}).get("rss_source")
+          if source:
+              print(f"RSS source: {source} (textfetch process, not the Python harness)")
           PY
 
       - name: Quality gate
@@ -996,9 +1179,13 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for status_file in style.status build.status test.status leaks.status cli.status; do
+          for status_file in style.status lint.status build.status test.status leaks.status cli.status; do
             path="$REPORT_DIR/$status_file"
-            [ -f "$path" ] || continue
+            if [ ! -f "$path" ]; then
+              echo "::error::$status_file: missing"
+              failed=1
+              continue
+            fi
             status="$(cat "$path")"
             case "$status" in
               pass|skip) ;;
@@ -1019,6 +1206,9 @@ jobs:
             for sec in \
               "$REPORT_DIR/host.txt:Host, kernel, ISA, caches, and toolchain" \
               "$REPORT_DIR/tools.txt:Analysis tools" \
+              "$REPORT_DIR/style-check.txt:Style check" \
+              "$REPORT_DIR/format-check.txt:clang-format 18 check" \
+              "$REPORT_DIR/lint.txt:clang-tidy / cppcheck" \
               "$REPORT_DIR/output.txt:textfetch output" \
               "$REPORT_DIR/cli-checks.txt:CLI contract & PTY checks" \
               "$REPORT_DIR/test.txt:Unit tests" \
