@@ -86,6 +86,27 @@ static void test_cmdline(void)
     TEST_CHECK(!term_read_cmdline(-1, name, sizeof(name), &interactive));
 }
 
+static void test_exe_selection(void)
+{
+    char exe_path[PATH_BUFFER] = {0};
+
+    TEST_CHECK(term_read_exe(getpid(), exe_path, sizeof(exe_path)));
+    TEST_CHECK(term_exe_is_runnable(exe_path));
+
+    TEST_CHECK(!term_exe_is_runnable("sh"));
+    TEST_CHECK(!term_exe_is_runnable(""));
+    TEST_CHECK(!term_exe_is_runnable(NULL));
+    TEST_CHECK(!term_exe_is_runnable("/nonexistent/textfetch-shell"));
+
+    char *temp_path = test_write_temp_file("#!/bin/sh\n");
+    TEST_CHECK(temp_path != NULL);
+    if (temp_path != NULL) {
+        TEST_CHECK(!term_exe_is_runnable(temp_path));
+        unlink(temp_path);
+        free(temp_path);
+    }
+}
+
 static void test_get_shell(void)
 {
     char buffer[LINE_BUFFER] = {0};
@@ -144,6 +165,7 @@ int main(void)
     test_process_stat();
     test_read_comm();
     test_cmdline();
+    test_exe_selection();
     test_get_shell();
     test_prepare_shell();
     test_print_info();
