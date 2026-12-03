@@ -280,7 +280,7 @@ jobs:
           echo "Smoke checks: ALL OK" | tee -a "$LOG"
 
       - name: Unit tests
-        if: ${{ inputs.run_tests }}
+        if: ${{ !cancelled() && inputs.run_tests }}
         run: |
           set -euo pipefail
           make -j"$(nproc)" test 2>&1 | tee "$REPORT_DIR/test.txt"
