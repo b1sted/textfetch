@@ -26,6 +26,12 @@
 /* Snapshot of the system load averages and task counts. */
 #define LOADAVG_PATH "/proc/loadavg"
 
+/* Status file exposing the PID namespace mapping of the current process. */
+#define SELF_STATUS_PATH "/proc/self/status"
+
+/* Field listing one PID per nested PID namespace, innermost last. */
+#define NSPID_FIELD "NSpid:"
+
 /* sysinfo.procs is a 16-bit field; UINT16_MAX marks a saturated counter. */
 #define SYSINFO_PROCS_LIMIT UINT16_MAX
 
@@ -135,6 +141,117 @@ static bool sys_read_total_threads(uint32_t *out_count)
 }
 
 /**
+ * Checks whether an NSpid line belongs to a nested PID namespace.
+ *
+ * Since Linux 4.1, /proc/self/status exposes one PID per PID namespace in the
+ * NSpid field, ordered from the root namespace to the current one. More than
+ * one numeric token therefore means the process runs in a nested namespace.
+ *
+ * @param line A single line from /proc/self/status.
+ * @return true when the line contains two or more PIDs.
+ */
+static bool sys_nspid_line_is_nested(const char *line)
+{
+    if (line == NULL) {
+        return false;
+    }
+
+    const char *cursor = line;
+    while (isspace((unsigned char)*cursor)) {
+        cursor++;
+    }
+
+    const size_t field_len = strlen(NSPID_FIELD);
+    if (strncmp(cursor, NSPID_FIELD, field_len) != 0) {
+        return false;
+    }
+    cursor += field_len;
+
+    uint32_t count = 0;
+    while (*cursor != '\0') {
+        while (isspace((unsigned char)*cursor)) {
+            cursor++;
+        }
+        if (!isdigit((unsigned char)*cursor)) {
+            break;
+        }
+        count++;
+        while (isdigit((unsigned char)*cursor)) {
+            cursor++;
+        }
+    }
+
+    return count > 1;
+}
+
+/**
+ * Detects whether the current process runs in a nested PID namespace.
+ *
+ * @return true when /proc/self/status reports more than one NSpid value.
+ */
+static bool sys_pid_namespace_is_nested(void)
+{
+    FILE *file = fopen(SELF_STATUS_PATH, "r");
+    if (file == NULL) {
+        V_PRINTF("[INFO] fopen %s failed: %s\n", SELF_STATUS_PATH, strerror(errno));
+        return false;
+    }
+
+    char line[MEDIUM_BUFFER] = {0};
+    bool nested = false;
+    while (fgets(line, sizeof(line), file) != NULL) {
+        const char *cursor = line;
+        while (isspace((unsigned char)*cursor)) {
+            cursor++;
+        }
+        if (strncmp(cursor, NSPID_FIELD, strlen(NSPID_FIELD)) == 0) {
+            nested = sys_nspid_line_is_nested(line);
+            break;
+        }
+    }
+
+    if (fclose(file) != 0) {
+        V_PRINTF("[ERROR] fclose %s failed: %s\n", SELF_STATUS_PATH, strerror(errno));
+    }
+
+    return nested;
+}
+
+/**
+ * Applies process and thread counters for a nested PID namespace.
+ *
+ * The process list is limited to the container, while /proc/loadavg and
+ * sysinfo() report host-wide task totals. Keep the counters separate so the
+ * output never pairs a container process count with a host thread count.
+ *
+ * @param procs Visible process count.
+ * @param have_total Whether /proc/loadavg supplied total_threads.
+ * @param total_threads Host-wide task count from /proc/loadavg.
+ * @param sysinfo_threads Task total reported by sysinfo(), or zero.
+ * @param sysinfo_saturated Whether sysinfo_threads hit the 16-bit limit.
+ */
+static void sys_apply_container_task_stats(uint32_t procs, bool have_total, uint32_t total_threads,
+                                           uint32_t sysinfo_threads, bool sysinfo_saturated)
+{
+    sys_data.procs = procs;
+    sys_data.threads = 0;
+    sys_data.threads_system_wide = false;
+    sys_data.threads_saturated = false;
+
+    if (have_total) {
+        sys_data.threads = total_threads;
+        sys_data.threads_system_wide = true;
+        return;
+    }
+
+    if (sysinfo_threads > 0) {
+        sys_data.threads = sysinfo_threads;
+        sys_data.threads_system_wide = true;
+        sys_data.threads_saturated = sysinfo_saturated;
+    }
+}
+
+/**
  * Populates the process and thread counters.
  *
  * A process is a top-level /proc entry, while threads are all kernel tasks and
@@ -142,6 +259,10 @@ static bool sys_read_total_threads(uint32_t *out_count)
  * when both /proc/loadavg and the process list are visible. Running as root or
  * from an adb shell makes them readable, so the normal path needs no extra
  * probe or helper process.
+ *
+ * Inside a container /proc only exposes the container's processes, while
+ * /proc/loadavg and sysinfo() often report host-wide task totals. The NSpid
+ * field detects that mismatch so the two counters are never mixed.
  *
  * Android mounts /proc with hidepid and blocks /proc/loadavg for ordinary
  * apps. There the visible process count and the system-wide task counter are
@@ -171,6 +292,16 @@ static void sys_get_task_stats(const uint32_t sysinfo_threads)
     uint32_t total_threads = 0;
     bool have_total = sys_read_total_threads(&total_threads);
     bool full_proc = (access("/proc/1", F_OK) == 0);
+    bool nested_pid_ns = full_proc && sys_pid_namespace_is_nested();
+
+    if (nested_pid_ns) {
+        if (!sys_count_processes(&sys_data.procs)) {
+            return;
+        }
+        sys_apply_container_task_stats(sys_data.procs, have_total, total_threads, sysinfo_threads,
+                                       sysinfo_saturated);
+        return;
+    }
 
     if (have_total && full_proc) {
         if (!sys_count_processes(&sys_data.procs)) {
@@ -212,6 +343,21 @@ static void sys_get_task_stats(const uint32_t sysinfo_threads)
     }
 #endif
 }
+
+#ifdef TF_TEST
+bool sys_test_nspid_line_is_nested(const char *line);
+void sys_test_apply_container_task_stats(uint32_t procs, bool have_total, uint32_t total_threads,
+                                         uint32_t sysinfo_threads, bool sysinfo_saturated);
+
+bool sys_test_nspid_line_is_nested(const char *line) { return sys_nspid_line_is_nested(line); }
+
+void sys_test_apply_container_task_stats(uint32_t procs, bool have_total, uint32_t total_threads,
+                                         uint32_t sysinfo_threads, bool sysinfo_saturated)
+{
+    sys_apply_container_task_stats(procs, have_total, total_threads, sysinfo_threads,
+                                   sysinfo_saturated);
+}
+#endif
 
 void sys_init(void)
 {

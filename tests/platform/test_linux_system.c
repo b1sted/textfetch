@@ -12,6 +12,11 @@
 /* The platform sources only need the shared data block. */
 sys_internal_data_t sys_data;
 
+/* Test-only helpers exported by src/platform/linux-common/system.c. */
+bool sys_test_nspid_line_is_nested(const char *line);
+void sys_test_apply_container_task_stats(uint32_t procs, bool have_total, uint32_t total_threads,
+                                         uint32_t sysinfo_threads, bool sysinfo_saturated);
+
 /*
  * DMI vendor helpers are compiled only on non-ARM Linux targets. Match that
  * guard here so the test builds on aarch64, riscv, and powerpc as well.
@@ -61,6 +66,43 @@ static void test_get_model_name(void)
 #if defined(TF_HAS_DMI_TESTS)
     TEST_CHECK(sys_is_portable() == true || sys_is_portable() == false);
 #endif
+}
+
+static void test_nspid_parser(void)
+{
+    TEST_CHECK(!sys_test_nspid_line_is_nested("NSpid:\t1234\n"));
+    TEST_CHECK(sys_test_nspid_line_is_nested("NSpid:\t1234\t42\n"));
+    TEST_CHECK(sys_test_nspid_line_is_nested("NSpid:\t1234\t42\t7\n"));
+    TEST_CHECK(!sys_test_nspid_line_is_nested("Name:\ttextfetch\n"));
+    TEST_CHECK(!sys_test_nspid_line_is_nested(""));
+    TEST_CHECK(!sys_test_nspid_line_is_nested(NULL));
+}
+
+static void test_container_task_stats(void)
+{
+    sys_test_apply_container_task_stats(17, true, 345, 999, false);
+    TEST_CHECK(sys_data.procs == 17);
+    TEST_CHECK(sys_data.threads == 345);
+    TEST_CHECK(sys_data.threads_system_wide);
+    TEST_CHECK(!sys_data.threads_saturated);
+
+    sys_test_apply_container_task_stats(17, false, 0, 345, false);
+    TEST_CHECK(sys_data.procs == 17);
+    TEST_CHECK(sys_data.threads == 345);
+    TEST_CHECK(sys_data.threads_system_wide);
+    TEST_CHECK(!sys_data.threads_saturated);
+
+    sys_test_apply_container_task_stats(17, false, 0, 65535, true);
+    TEST_CHECK(sys_data.procs == 17);
+    TEST_CHECK(sys_data.threads == 65535);
+    TEST_CHECK(sys_data.threads_system_wide);
+    TEST_CHECK(sys_data.threads_saturated);
+
+    sys_test_apply_container_task_stats(17, false, 0, 0, false);
+    TEST_CHECK(sys_data.procs == 17);
+    TEST_CHECK(sys_data.threads == 0);
+    TEST_CHECK(!sys_data.threads_system_wide);
+    TEST_CHECK(!sys_data.threads_saturated);
 }
 
 #if defined(TF_HAS_DMI_TESTS)
@@ -152,6 +194,8 @@ int main(void)
     test_system_init();
     test_get_distro();
     test_get_model_name();
+    test_nspid_parser();
+    test_container_task_stats();
 #if defined(TF_HAS_DMI_TESTS)
     test_family_garbage();
     test_sanitize_vendor();
