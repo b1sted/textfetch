@@ -51,6 +51,11 @@ void sys_print_info(void)
         } else {
             snprintf(threads_buf, SMALL_BUFFER, "%" PRIu32 " (system-wide)", sys_data.threads);
         }
+        if (sys_data.procs > 0) {
+            char procs_buf[SMALL_BUFFER] = {0};
+            snprintf(procs_buf, SMALL_BUFFER, "%" PRIu32, sys_data.procs);
+            ui_print_info("Processes", procs_buf);
+        }
         ui_print_info("Threads", threads_buf);
     } else {
         char procs_buf[SMALL_BUFFER] = {0};
