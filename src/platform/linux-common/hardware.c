@@ -71,6 +71,7 @@ static void hw_parse_meminfo(FILE *memory_file, mem_info_t *mem_node, mem_flags_
     uint64_t ram_free = 0, swap_free = 0;
     uint64_t mem_free = 0, buffers = 0, cached = 0, sreclaimable = 0;
     bool has_mem_available = false;
+    bool has_swap_total = false;
 
     char file_line[LINE_BUFFER] = {0};
     while (fgets(file_line, LINE_BUFFER, memory_file)) {
@@ -105,6 +106,7 @@ static void hw_parse_meminfo(FILE *memory_file, mem_info_t *mem_node, mem_flags_
             sreclaimable = temp_val * BYTES_PER_KIB;
         } else if (strcmp(key, "SwapTotal") == 0) {
             mem_node->swap_size = temp_val * BYTES_PER_KIB;
+            has_swap_total = true;
         } else if (strcmp(key, "SwapFree") == 0) {
             swap_free = temp_val * BYTES_PER_KIB;
         }
@@ -119,7 +121,7 @@ static void hw_parse_meminfo(FILE *memory_file, mem_info_t *mem_node, mem_flags_
         mem_node->ram_used = (ram_free < mem_node->ram_size) ? mem_node->ram_size - ram_free : 0;
     }
 
-    if (mem_node->swap_size > 0) {
+    if (has_swap_total) {
         *flags |= MEM_SWAP;
         mem_node->swap_used =
             (swap_free < mem_node->swap_size) ? mem_node->swap_size - swap_free : 0;
