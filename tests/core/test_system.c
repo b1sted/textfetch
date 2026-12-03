@@ -169,6 +169,28 @@ static void test_print_info_system_wide_threads(void)
     free(output);
 }
 
+static void test_print_info_system_wide_saturated_with_processes(void)
+{
+    cfg_set_color(false);
+    stubs_reset();
+
+    snprintf(sys_data.release, sizeof(sys_data.release), "%s", "6.1.0-test");
+    sys_data.procs = 17;
+    sys_data.threads = 65535;
+    sys_data.threads_system_wide = true;
+    sys_data.threads_saturated = true;
+
+    char *output = capture_void_call(sys_print_info);
+    TEST_CHECK(output != NULL);
+    TEST_STR_EQ(output, "OS: TestOS x86_64\n"
+                        "Device: Test Device\n"
+                        "Kernel: 6.1.0-test\n"
+                        "Uptime: 1 days, 02:03:04\n"
+                        "Processes: 17\n"
+                        "Threads: 65535+ (system-wide)\n");
+    free(output);
+}
+
 static void test_print_info_saturated_threads(void)
 {
     cfg_set_color(false);
@@ -201,6 +223,7 @@ int main(void)
     test_print_info_with_threads();
     test_print_info_system_wide_threads_with_processes();
     test_print_info_system_wide_threads();
+    test_print_info_system_wide_saturated_with_processes();
     test_print_info_saturated_threads();
 
     return test_finish("system");

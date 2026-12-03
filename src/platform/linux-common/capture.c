@@ -88,9 +88,9 @@ int capture_start(capture_job_t *job, const char *command, const char *arg)
         pipefd[1] = -1;
 
         if (arg) {
-            execlp(command, command, arg, (char *)NULL);
+            execlp(command, command, arg, NULL);
         } else {
-            execlp(command, command, (char *)NULL);
+            execlp(command, command, NULL);
         }
 
         _exit(1);
