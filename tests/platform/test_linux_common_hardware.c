@@ -224,6 +224,38 @@ static void test_meminfo_parsing(void)
 
     TEST_CHECK((flags & MEM_RAM) != 0);
     TEST_CHECK(mem.ram_used == 750ULL * BYTES_PER_KIB);
+    TEST_CHECK((flags & MEM_SWAP) == 0);
+    TEST_CHECK(mem.swap_size == 0);
+    TEST_CHECK(mem.swap_used == 0);
+
+    char no_swap[] = "MemTotal:       1000 kB\n"
+                     "MemFree:         100 kB\n"
+                     "Buffers:          50 kB\n"
+                     "Cached:          200 kB\n"
+                     "SReclaimable:     50 kB\n"
+                     "SwapTotal:         0 kB\n"
+                     "SwapFree:          0 kB\n";
+    memset(&mem, 0, sizeof(mem));
+    flags = 0;
+
+    fp = fmemopen(no_swap, strlen(no_swap), "r");
+    TEST_CHECK(fp != NULL);
+    if (fp) {
+        hw_parse_meminfo(fp, &mem, &flags);
+        fclose(fp);
+    }
+
+    TEST_CHECK((flags & MEM_SWAP) != 0);
+    TEST_CHECK(mem.swap_size == 0);
+    TEST_CHECK(mem.swap_used == 0);
+
+    test_capture_t capture = {0};
+    TEST_CHECK(test_capture_begin(&capture));
+    hw_print_mem_info((mem_flags_t)(flags & MEM_SWAP), &mem);
+    char *output = test_capture_end(&capture);
+    TEST_CHECK(output != NULL);
+    TEST_STR_EQ(output, "Swap: Unused\n");
+    free(output);
 }
 
 static void test_actual_memory(void)
