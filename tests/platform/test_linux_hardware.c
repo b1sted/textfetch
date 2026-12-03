@@ -498,6 +498,45 @@ static void test_sparse_cpu_packages(void)
     rmdir(root);
 }
 
+static void test_negative_cpu_package_fallback(void)
+{
+    char template[] = "/tmp/textfetch-cpu-neg-pkg-XXXXXX";
+    char *root = mkdtemp(template);
+    TEST_CHECK(root != NULL);
+    if (!root) {
+        return;
+    }
+
+    char cpu_dir[PATH_BUFFER];
+    snprintf(cpu_dir, sizeof(cpu_dir), "%s/", root);
+
+    /* RISC-V and virtual guests may report -1 when topology is unavailable. */
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu0", "-1", "0", NULL));
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu1", "-1", "1", NULL));
+
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    uint8_t packages = 0;
+
+    memset(cpus, 0, sizeof(cpus));
+    memset(cpu_map, 0xFF, sizeof(cpu_map));
+
+    hw_parse_cpu_topology(cpu_dir, cpus, cpu_map, &packages);
+
+    TEST_INT_EQ(packages, 1);
+    TEST_CHECK(cpus[0].exists);
+    TEST_CHECK(!cpus[1].exists);
+    TEST_INT_EQ(cpu_map[0], 0);
+    TEST_INT_EQ(cpus[0].threads, 2);
+    TEST_INT_EQ(set_count_bits(&(bitset_t){.bits = cpus[0].core_bits, .capacity = MAX_CPU_CORES},
+                               CORES_SET_BLOCKS),
+                2);
+
+    fake_sysfs_remove_cpu(cpu_dir, "cpu1", true, false);
+    fake_sysfs_remove_cpu(cpu_dir, "cpu0", true, false);
+    rmdir(root);
+}
+
 static void test_smt_cpu_threads(void)
 {
     char template[] = "/tmp/textfetch-cpu-smt-XXXXXX";
@@ -945,6 +984,7 @@ int main(void)
     test_battery_metrics();
     test_hardware_lists();
     test_sparse_cpu_packages();
+    test_negative_cpu_package_fallback();
     test_smt_cpu_threads();
     test_online_map_parser();
     test_online_map_filters_cpus();

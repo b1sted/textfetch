@@ -729,8 +729,13 @@ static uint32_t hw_get_policy_frequencies(const char *cpu_dir, cpu_data_t *cpus,
 
         if (snprintf(package_path, sizeof(package_path), "%scpu%lu/topology/physical_package_id",
                      cpu_dir, cpu_index) >= (int)sizeof(package_path) ||
-            !util_read_int16(package_path, &package) || package < 0 ||
-            package >= MAX_CPU_PACKAGES) {
+            !util_read_int16(package_path, &package)) {
+            continue;
+        }
+
+        if (package == -1) {
+            package = 0;
+        } else if (package < -1 || package >= MAX_CPU_PACKAGES) {
             continue;
         }
 
@@ -823,13 +828,21 @@ static void hw_cpu_process_core_node(const char *cpu_dir, const char *node_name,
 
     snprintf(full_path, sizeof(full_path), "%s%s/topology/physical_package_id", cpu_dir, node_name);
     if (!util_read_int16(full_path, &physical_package_id)) {
-        V_PRINTF("[WARNING] CPU %s: missing physical package ID, "
+        V_PRINTF("[INFO] CPU %s: missing physical package ID, "
                  "falling back to package 0\n",
                  node_name);
         physical_package_id = 0;
     }
 
-    if (physical_package_id < 0 || physical_package_id >= MAX_CPU_PACKAGES) {
+    /*
+     * Virtualized and RISC-V systems may expose -1 when no package topology
+     * is available. Treat that as the normal single-package fallback, but keep
+     * warning about values that cannot be represented by our arrays.
+     */
+    if (physical_package_id == -1) {
+        V_PRINTF("[INFO] CPU %s: physical package ID -1, falling back to package 0\n", node_name);
+        physical_package_id = 0;
+    } else if (physical_package_id < -1 || physical_package_id >= MAX_CPU_PACKAGES) {
         V_PRINTF("[WARNING] CPU %s: invalid physical package ID %" PRId16 ", "
                  "falling back to package 0\n",
                  node_name, physical_package_id);
@@ -840,7 +853,7 @@ static void hw_cpu_process_core_node(const char *cpu_dir, const char *node_name,
 
     uint16_t current_id = (uint16_t)strtoul(node_name + 3, NULL, 10);
     if (!util_read_uint16(full_path, &core_id)) {
-        V_PRINTF("[WARNING] CPU %s: missing core ID, using logical ID\n", node_name);
+        V_PRINTF("[INFO] CPU %s: missing core ID, using logical ID\n", node_name);
         core_id = current_id;
     }
 
