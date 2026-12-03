@@ -289,6 +289,15 @@ static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
  */
 static void hw_arm_lookup_name(const tree_forest_t *arm_forest, char *out_buf,
                                const size_t buf_size);
+#elif defined(__riscv) || defined(TF_TEST)
+/**
+ * Parses the RISC-V CPU model name from an open cpuinfo stream.
+ *
+ * @param fp Pointer to the open /proc/cpuinfo file.
+ * @param cpus Array of CPU data structures to update.
+ * @param cpu_map Array mapping logical CPU IDs to physical sockets.
+ */
+static void hw_parse_riscv_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map);
 #endif
 
 /**
@@ -934,6 +943,8 @@ static void hw_get_cpu_freq(const char *cpu_dir, cpu_data_t *cpus, const int16_t
     }
 }
 
+#if defined(__i386__) || defined(__x86_64__) || defined(__arm__) || defined(__aarch64__) ||        \
+    defined(__riscv) || defined(TF_TEST)
 static bool hw_cpu_models_complete(const cpu_data_t *cpus)
 {
     bool found = false;
@@ -951,6 +962,7 @@ static bool hw_cpu_models_complete(const cpu_data_t *cpus)
 
     return found;
 }
+#endif
 
 static void hw_get_cpu_model(cpu_data_t *cpus, uint16_t *cpu_map)
 {
@@ -971,6 +983,11 @@ static void hw_get_cpu_model(cpu_data_t *cpus, uint16_t *cpu_map)
     hw_parse_x86_cpu_model(fp, cpus, cpu_map);
 #elif defined(__arm__) || defined(__aarch64__)
     hw_parse_arm_cpu_model(fp, cpus, cpu_map);
+#elif defined(__riscv)
+    hw_parse_riscv_cpu_model(fp, cpus, cpu_map);
+#else
+    (void)cpus;
+    (void)cpu_map;
 #endif
 
     fclose(fp);
@@ -1281,6 +1298,176 @@ static void hw_arm_lookup_name(const tree_forest_t *arm_forest, char *out_buf,
 
     snprintf(out_buf, buf_size, "Generic ARM CPU [0x%04" PRIX16 " 0x%04" PRIX16 "]", vendor_id,
              device_id);
+}
+#endif
+
+#if defined(__riscv) || defined(TF_TEST)
+/**
+ * Trims trailing whitespace from a RISC-V cpuinfo value.
+ *
+ * @param text String to trim in place.
+ */
+static void hw_riscv_trim(char *text)
+{
+    if (text == NULL) {
+        return;
+    }
+
+    size_t len = strlen(text);
+    while (len > 0 && isspace((unsigned char)text[len - 1]) != 0) {
+        text[--len] = '\0';
+    }
+}
+
+/**
+ * Commits one parsed RISC-V processor block to its package.
+ *
+ * The caller reads the whole block first, so model name and uarch always win
+ * over the isa fallback regardless of their line order in /proc/cpuinfo.
+ *
+ * @param cpus Array of CPU data structures to update.
+ * @param priorities Per-package priority of the model currently stored.
+ * @param socket Package index for the block, or -1 when it is unknown.
+ * @param model Parsed "model name" value, or an empty string.
+ * @param uarch Parsed "uarch" value, or an empty string.
+ * @param isa Parsed "isa" value, or an empty string.
+ */
+static void hw_riscv_apply_block(cpu_data_t *cpus, uint8_t *priorities, const int8_t socket,
+                                 const char *model, const char *uarch, const char *isa)
+{
+    if (cpus == NULL || priorities == NULL || socket < 0) {
+        return;
+    }
+
+    uint8_t index = (uint8_t)socket;
+    if (index >= MAX_CPU_PACKAGES || !cpus[index].exists) {
+        return;
+    }
+
+    const char *candidate = NULL;
+    uint8_t priority = 0;
+
+    if (model != NULL && model[0] != '\0') {
+        candidate = model;
+        priority = 3;
+    } else if (uarch != NULL && uarch[0] != '\0') {
+        candidate = uarch;
+        priority = 2;
+    } else if (isa != NULL && isa[0] != '\0') {
+        candidate = isa;
+        priority = 1;
+    }
+
+    if (candidate == NULL || priority <= priorities[index]) {
+        return;
+    }
+
+    if (priority == 1) {
+        snprintf(cpus[index].model, sizeof(cpus[index].model), "RISC-V %s", candidate);
+    } else {
+        snprintf(cpus[index].model, sizeof(cpus[index].model), "%s", candidate);
+    }
+
+    priorities[index] = priority;
+}
+
+static void hw_parse_riscv_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map)
+{
+    char line[LINE_BUFFER] = {0};
+    int8_t socket = -1;
+    int8_t single_pkg = -1;
+    uint8_t pkg_count = 0;
+    uint8_t priorities[MAX_CPU_PACKAGES] = {0};
+
+    if (fp == NULL || cpus == NULL || cpu_map == NULL) {
+        return;
+    }
+
+    for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+        if (cpus[i].exists) {
+            single_pkg = (int8_t)i;
+            pkg_count++;
+        }
+        if (cpus[i].model[0] != '\0') {
+            priorities[i] = 3;
+        }
+    }
+
+    if (pkg_count != 1) {
+        single_pkg = -1;
+    }
+
+    char block_model[MEDIUM_BUFFER] = {0};
+    char block_uarch[MEDIUM_BUFFER] = {0};
+    char block_isa[MEDIUM_BUFFER] = {0};
+
+    while (fgets(line, sizeof(line), fp)) {
+        if (line[0] == '\n') {
+            hw_riscv_apply_block(cpus, priorities, socket, block_model, block_uarch, block_isa);
+            block_model[0] = '\0';
+            block_uarch[0] = '\0';
+            block_isa[0] = '\0';
+            socket = -1;
+
+            if (hw_cpu_models_complete(cpus)) {
+                break;
+            }
+            continue;
+        }
+
+        char *delim = strchr(line, ':');
+        if (!delim) {
+            continue;
+        }
+
+        *delim = 0;
+        char *key = line;
+        char *value = delim + 1;
+
+        value[strcspn(value, "\n")] = 0;
+
+        if (value[0] == ' ') {
+            value++;
+        }
+
+        hw_riscv_trim(value);
+
+        if (strncmp(key, "processor", 9) == 0) {
+            hw_riscv_apply_block(cpus, priorities, socket, block_model, block_uarch, block_isa);
+            block_model[0] = '\0';
+            block_uarch[0] = '\0';
+            block_isa[0] = '\0';
+
+            unsigned long processor_id = strtoul(value, NULL, 10);
+            socket = -1;
+
+            if (single_pkg >= 0) {
+                socket = single_pkg;
+            } else {
+                for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+                    if (cpus[i].exists && cpu_map[i] == processor_id) {
+                        socket = (int8_t)i;
+                        break;
+                    }
+                }
+            }
+        } else if (strncmp(key, "model name", 10) == 0) {
+            if (socket >= 0) {
+                snprintf(block_model, sizeof(block_model), "%s", value);
+            }
+        } else if (strncmp(key, "uarch", 5) == 0) {
+            if (socket >= 0) {
+                snprintf(block_uarch, sizeof(block_uarch), "%s", value);
+            }
+        } else if (strncmp(key, "isa", 3) == 0) {
+            if (socket >= 0) {
+                snprintf(block_isa, sizeof(block_isa), "%s", value);
+            }
+        }
+    }
+
+    /* Close the last block when the file ends without a blank line. */
+    hw_riscv_apply_block(cpus, priorities, socket, block_model, block_uarch, block_isa);
 }
 #endif
 

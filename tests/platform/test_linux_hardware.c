@@ -47,6 +47,164 @@ static void test_sanitize_cpu_name(void)
     hw_sanitize_cpu_name(NULL);
 }
 
+static void run_riscv_cpuinfo(char *text, cpu_data_t *cpus, uint16_t *cpu_map)
+{
+    FILE *fp = fmemopen(text, strlen(text), "r");
+    TEST_CHECK(fp != NULL);
+    if (fp != NULL) {
+        hw_parse_riscv_cpu_model(fp, cpus, cpu_map);
+        fclose(fp);
+    }
+}
+
+static void reset_riscv_cpu_state(cpu_data_t *cpus, uint16_t *cpu_map)
+{
+    memset(cpus, 0, sizeof(cpu_data_t) * MAX_CPU_PACKAGES);
+    memset(cpu_map, 0xFF, sizeof(uint16_t) * MAX_CPU_PACKAGES);
+}
+
+static void test_riscv_isa_fallback(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    char text[] = "processor\t: 0\n"
+                  "hart\t\t: 0\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "mmu\t\t: sv39\n"
+                  "\n";
+
+    run_riscv_cpuinfo(text, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "RISC-V rv64imafdcsu");
+}
+
+static void test_riscv_uarch_priority(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    /* uarch after isa must still win over the isa fallback. */
+    char uarch_after_isa[] = "processor\t: 0\n"
+                             "hart\t\t: 0\n"
+                             "isa\t\t: rv64imafdcsu\n"
+                             "mmu\t\t: sv39\n"
+                             "uarch\t\t: sifive,u74-mc\n"
+                             "\n";
+
+    run_riscv_cpuinfo(uarch_after_isa, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "sifive,u74-mc");
+
+    /* uarch before isa must produce the same result. */
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    char uarch_before_isa[] = "processor\t: 0\n"
+                              "hart\t\t: 0\n"
+                              "uarch\t\t: sifive,u74-mc\n"
+                              "isa\t\t: rv64imafdcsu\n"
+                              "mmu\t\t: sv39\n"
+                              "\n";
+
+    run_riscv_cpuinfo(uarch_before_isa, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "sifive,u74-mc");
+}
+
+static void test_riscv_model_name_priority(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    char text[] = "processor\t: 0\n"
+                  "hart\t\t: 0\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "uarch\t\t: sifive,u74-mc\n"
+                  "mmu\t\t: sv39\n"
+                  "model name\t: SiFive Freedom U740 SoC   \n"
+                  "\n";
+
+    run_riscv_cpuinfo(text, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "SiFive Freedom U740 SoC");
+}
+
+static void test_riscv_multiple_sockets_and_harts(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    reset_riscv_cpu_state(cpus, cpu_map);
+
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+    cpus[1].exists = true;
+    cpu_map[1] = 2;
+
+    char text[] = "processor\t: 0\n"
+                  "hart\t\t: 0\n"
+                  "isa\t\t: rv64imafdc\n"
+                  "uarch\t\t: sifive,u74-mc\n"
+                  "model name\t: SiFive U74\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 1\n"
+                  "hart\t\t: 1\n"
+                  "isa\t\t: rv64imafdc\n"
+                  "uarch\t\t: sifive,u74-mc\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 2\n"
+                  "hart\t\t: 2\n"
+                  "isa\t\t: rv64imac\n"
+                  "uarch\t\t: sifive,s7\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 3\n"
+                  "hart\t\t: 3\n"
+                  "isa\t\t: rv64imac\n"
+                  "mmu\t\t: sv39\n";
+
+    run_riscv_cpuinfo(text, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "SiFive U74");
+    TEST_STR_EQ(cpus[1].model, "sifive,s7");
+}
+
+static void test_riscv_single_package_hart_fallback(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    /* Harts 1 and 2 do not match cpu_map, so the only package must be used. */
+    char text[] = "processor\t: 0\n"
+                  "hart\t\t: 0\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 1\n"
+                  "hart\t\t: 1\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 2\n"
+                  "hart\t\t: 2\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "mmu\t\t: sv39\n";
+
+    run_riscv_cpuinfo(text, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "RISC-V rv64imafdcsu");
+}
+
 static tree_forest_t *make_pci_forest(void)
 {
     tree_forest_t *ids = tree_create_forest(2);
@@ -778,6 +936,11 @@ static void test_actual_hardware(void)
 int main(void)
 {
     test_sanitize_cpu_name();
+    test_riscv_isa_fallback();
+    test_riscv_uarch_priority();
+    test_riscv_model_name_priority();
+    test_riscv_multiple_sockets_and_harts();
+    test_riscv_single_package_hart_fallback();
     test_gpu_lookup();
     test_battery_metrics();
     test_hardware_lists();
