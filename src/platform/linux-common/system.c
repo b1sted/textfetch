@@ -26,6 +26,9 @@
 /* Snapshot of the system load averages and task counts. */
 #define LOADAVG_PATH "/proc/loadavg"
 
+/* sysinfo.procs is a 16-bit field; UINT16_MAX marks a saturated counter. */
+#define SYSINFO_PROCS_LIMIT UINT16_MAX
+
 /**
  * Counts the processes visible through /proc.
  *
@@ -152,6 +155,18 @@ static void sys_get_task_stats(const uint32_t sysinfo_threads)
     sys_data.procs = 0;
     sys_data.threads = 0;
     sys_data.threads_system_wide = false;
+    sys_data.threads_saturated = false;
+
+    /*
+     * sysinfo.procs is a 16-bit field. At its maximum the counter is saturated
+     * (or truncated after wrapping), so the value is only a lower bound and
+     * must not be reported as an exact task count.
+     */
+    bool sysinfo_saturated = (sysinfo_threads >= SYSINFO_PROCS_LIMIT);
+    if (sysinfo_saturated) {
+        V_PRINTF("[WARN] sysinfo task counter reached the 16-bit limit (%" PRIu32 ")\n",
+                 sysinfo_threads);
+    }
 
     uint32_t total_threads = 0;
     bool have_total = sys_read_total_threads(&total_threads);
@@ -184,13 +199,15 @@ static void sys_get_task_stats(const uint32_t sysinfo_threads)
     if (sysinfo_threads > 0) {
         sys_data.threads = sysinfo_threads;
         sys_data.threads_system_wide = true;
+        sys_data.threads_saturated = sysinfo_saturated;
     }
 #else
     if (!sys_count_processes(&sys_data.procs)) {
         return;
     }
 
-    if (full_proc && sysinfo_threads > 0 && sysinfo_threads >= sys_data.procs) {
+    if (full_proc && !sysinfo_saturated && sysinfo_threads > 0 &&
+        sysinfo_threads >= sys_data.procs) {
         sys_data.threads = sysinfo_threads;
     }
 #endif

@@ -46,7 +46,11 @@ void sys_print_info(void)
 
     if (sys_data.threads_system_wide) {
         char threads_buf[SMALL_BUFFER] = {0};
-        snprintf(threads_buf, SMALL_BUFFER, "%" PRIu32 " (system-wide)", sys_data.threads);
+        if (sys_data.threads_saturated) {
+            snprintf(threads_buf, SMALL_BUFFER, "%" PRIu32 "+ (system-wide)", sys_data.threads);
+        } else {
+            snprintf(threads_buf, SMALL_BUFFER, "%" PRIu32 " (system-wide)", sys_data.threads);
+        }
         ui_print_info("Threads", threads_buf);
     } else {
         char procs_buf[SMALL_BUFFER] = {0};
