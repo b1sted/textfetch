@@ -100,17 +100,22 @@ bool util_read_line(const char *path, char *out_buf, const size_t buf_size)
 
     fd = open(path, O_RDONLY);
     if (fd == -1) {
-        V_PRINTF("[ERROR] Failed to open %s file\n", path);
         goto cleanup;
     }
 
-    ssize_t bytes_read = read(fd, out_buf, buf_size - 1);
+    ssize_t bytes_read = 0;
+    do {
+        bytes_read = read(fd, out_buf, buf_size - 1);
+    } while (bytes_read < 0 && errno == EINTR);
+
     if (bytes_read > 0) {
         out_buf[bytes_read] = '\0';
         out_buf[strcspn(out_buf, "\n")] = '\0';
         ok = true;
-    } else {
-        V_PRINTF("[ERROR] Failed to read %s\n", path);
+    } else if (bytes_read < 0) {
+        if (errno != ENOENT && errno != EACCES && errno != ENODEV) {
+            V_PRINTF("[ERROR] Failed to read %s: %s\n", path, strerror(errno));
+        }
     }
 
 cleanup:
@@ -409,7 +414,7 @@ void util_format_size(double total_size, double used_size, char *out_buf, const 
         }
     }
 
-    snprintf(out_buf, buf_size, "%.*f %s / %.*f %s (%hhu%%)", precision, used_size,
+    snprintf(out_buf, buf_size, "%.*f %s / %.*f %s (%" PRIu8 "%%)", precision, used_size,
              memory_units[unit], precision, total_size, memory_units[unit], (uint8_t)usage_pct);
 }
 
@@ -654,6 +659,16 @@ static tree_forest_t *util_parse_ids_span(const char *data, size_t size, size_t 
             continue;
         }
 
+        /*
+         * Device lines below an unwanted vendor can never be stored, so skip
+         * them before parsing their identifier and name. On filtered parses
+         * this avoids most of the per-line work for large databases such as
+         * pci.ids.
+         */
+        if (indent != 0 && branch == NULL) {
+            continue;
+        }
+
         const char *token = line + indent;
         uint16_t id = 0;
 
@@ -661,11 +676,11 @@ static tree_forest_t *util_parse_ids_span(const char *data, size_t size, size_t 
             continue;
         }
 
-        size_t name_len = 0;
-        const char *name = util_parse_ids_name(token, line_end, &name_len);
-
         if (indent == 0) {
             if (util_ids_vendor_is_wanted(queries, query_count, found, id)) {
+                size_t name_len = 0;
+                const char *name = util_parse_ids_name(token, line_end, &name_len);
+
                 branch = tree_create_node_n(id, name, name_len);
                 if (branch) {
                     tree_add_to_forest(ids_forest, branch);
@@ -673,8 +688,11 @@ static tree_forest_t *util_parse_ids_span(const char *data, size_t size, size_t 
             } else {
                 branch = NULL;
             }
-        } else if (branch && util_ids_device_is_wanted(queries, query_count, found, branch->id, id,
-                                                       &remaining)) {
+        } else if (util_ids_device_is_wanted(queries, query_count, found, branch->id, id,
+                                             &remaining)) {
+            size_t name_len = 0;
+            const char *name = util_parse_ids_name(token, line_end, &name_len);
+
             tree_add_child_n(branch, id, name, name_len);
         }
 

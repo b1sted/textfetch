@@ -8,7 +8,7 @@
 #include "../support/test_framework.h"
 #include "../support/test_helpers.h"
 
-static const char *binary_path = "../bin/textfetch";
+static const char *binary_path = "build/bin/textfetch";
 
 static test_command_t run_cli(const char *const arguments[])
 {

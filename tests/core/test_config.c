@@ -6,41 +6,15 @@
 
 static void test_defaults(void)
 {
-    TEST_CHECK(!cfg_get_kib());
-    TEST_CHECK(!cfg_get_mib());
-    TEST_CHECK(!cfg_get_gib());
     TEST_CHECK(!cfg_get_verbose());
     TEST_CHECK(!cfg_get_color());
 }
 
 static void test_flags(void)
 {
-    cfg_set_kib();
-    TEST_CHECK(cfg_get_kib());
-    TEST_CHECK(!cfg_get_mib());
-    TEST_CHECK(!cfg_get_gib());
     TEST_CHECK(!cfg_get_verbose());
 
-    cfg_set_mib();
-    TEST_CHECK(cfg_get_kib());
-    TEST_CHECK(cfg_get_mib());
-    TEST_CHECK(!cfg_get_gib());
-
-    cfg_set_gib();
-    TEST_CHECK(cfg_get_kib());
-    TEST_CHECK(cfg_get_mib());
-    TEST_CHECK(cfg_get_gib());
-
     cfg_set_verbose();
-    TEST_CHECK(cfg_get_verbose());
-
-    cfg_set_kib();
-    cfg_set_mib();
-    cfg_set_gib();
-    cfg_set_verbose();
-    TEST_CHECK(cfg_get_kib());
-    TEST_CHECK(cfg_get_mib());
-    TEST_CHECK(cfg_get_gib());
     TEST_CHECK(cfg_get_verbose());
 }
 

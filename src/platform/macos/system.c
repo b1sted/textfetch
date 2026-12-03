@@ -30,7 +30,9 @@
 
 #include "capture.h"
 #include "defs.h"
+#include "profile.h"
 #include "sys_utils.h"
+#include "system.h"
 
 #if MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_VERSION_11_0
 /* Multiplier to convert clock_gettime_nsec_np nanosecond ticks into seconds. */
@@ -170,43 +172,96 @@ static const char *sys_get_os_name(void)
     return "macOS";
 }
 
-void sys_get_model_name(char *out_buf, const size_t buf_size)
+static int sys_read_model_id(char *out_buf, size_t *size)
 {
-    /* At least one character plus the terminating NUL is required. */
-    if (!out_buf || buf_size < 2) {
-        V_PRINTF("[ERROR] %s: invalid arguments\n", __func__);
-        return;
-    }
-
-    size_t size = buf_size;
-    if (sysctlbyname("hw.model", out_buf, &size, NULL, 0) != 0) {
-        V_PRINTF("[ERROR] sysctlbyname(hw.model) failed: %s\n", strerror(errno));
-        snprintf(out_buf, buf_size, "Unknown Apple Device");
-        return;
-    }
-
-    /* Defensively guarantee NUL termination even if the kernel fills the buffer. */
-    out_buf[buf_size - 1] = '\0';
+    return sysctlbyname("hw.model", out_buf, size, NULL, 0);
+}
 
 #if MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_X_VERSION_10_9
-    const char *path = "/System/Library/PrivateFrameworks/ServerInformation.framework/"
-                       "Versions/A/Resources/en.lproj/SIMachineAttributes.plist";
+/**
+ * Checks whether a property list file contains a string as raw bytes.
+ *
+ * Binary and XML property lists store ASCII keys verbatim, so a substring
+ * search can prove that a model entry is absent without building the full
+ * CoreFoundation object graph. This is only used as a fast negative check
+ * before the real lookup.
+ *
+ * @param path Path to the property list.
+ * @param key String to search for.
+ * @return true when the key bytes are present.
+ */
+static bool plist_contains_key(const char *path, const char *key)
+{
+    int fd = -1;
+    struct stat sb = {0};
+    void *ptr = MAP_FAILED;
+    bool found = false;
+    size_t key_len = 0;
 
+    if (!path || !key || key[0] == '\0') {
+        return false;
+    }
+
+    key_len = strlen(key);
+
+    fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return false;
+    }
+
+    if (fstat(fd, &sb) == -1 || sb.st_size <= 0) {
+        goto cleanup;
+    }
+
+    ptr = mmap(NULL, (size_t)sb.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (ptr == MAP_FAILED) {
+        goto cleanup;
+    }
+
+    found = (memmem(ptr, (size_t)sb.st_size, key, key_len) != NULL);
+
+cleanup:
+    if (ptr != MAP_FAILED) {
+        munmap(ptr, (size_t)sb.st_size);
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    return found;
+}
+
+/**
+ * Loads the model attributes property list, trying the fallback path.
+ *
+ * @param path Primary property list path.
+ * @param fallback_path Localized fallback path.
+ * @param func_name Caller name for verbose diagnostics.
+ * @return The parsed property list, or NULL on failure.
+ */
+static CFPropertyListRef sys_load_model_plist(const char *path, const char *fallback_path,
+                                              const char *func_name)
+{
     CFPropertyListRef plist = create_plist_from_file(path);
 
     if (!plist) {
-        /* Fallback for different localized folder naming conventions */
-        path = "/System/Library/PrivateFrameworks/ServerInformation.framework/"
-               "Versions/A/Resources/English.lproj/SIMachineAttributes.plist";
-        V_PRINTF("[INFO] %s: trying fallback path: %s\n", __func__, path);
-        plist = create_plist_from_file(path);
+        V_PRINTF("[INFO] %s: trying fallback path: %s\n", func_name, fallback_path);
+        plist = create_plist_from_file(fallback_path);
     }
 
-    if (!plist) {
-        V_PRINTF("[ERROR] %s: SIMachineAttributes.plist not found or failed to parse\n", __func__);
-        return;
-    }
+    return plist;
+}
 
+/**
+ * Replaces the raw model identifier with its marketing name when available.
+ *
+ * @param plist Parsed model attributes property list.
+ * @param out_buf Buffer containing the raw model identifier.
+ * @param buf_size Capacity of @p out_buf.
+ * @param func_name Caller name for verbose diagnostics.
+ */
+static void sys_model_lookup_marketing_name(CFPropertyListRef plist, char *out_buf,
+                                            const size_t buf_size, const char *func_name)
+{
     if (CFGetTypeID(plist) == CFDictionaryGetTypeID()) {
         CFDictionaryRef main_dict = (CFDictionaryRef)plist;
 
@@ -227,11 +282,11 @@ void sys_get_model_name(char *out_buf, const size_t buf_size)
                         CFStringGetCString(marketing_name, out_buf, buf_size,
                                            kCFStringEncodingUTF8);
                     } else {
-                        V_PRINTF("[WARNING] %s: 'marketingModel' key missing for %s\n", __func__,
+                        V_PRINTF("[WARNING] %s: 'marketingModel' key missing for %s\n", func_name,
                                  out_buf);
                     }
                 } else {
-                    V_PRINTF("[WARNING] %s: '_LOCALIZABLE_' dictionary missing for %s\n", __func__,
+                    V_PRINTF("[WARNING] %s: '_LOCALIZABLE_' dictionary missing for %s\n", func_name,
                              out_buf);
                 }
             } else if (strncmp(out_buf, "Virtual", sizeof("Virtual") - 1) != 0) {
@@ -239,15 +294,73 @@ void sys_get_model_name(char *out_buf, const size_t buf_size)
                  * Virtual Macs are intentionally absent from the physical model
                  * database, so only warn for unrecognized real hardware.
                  */
-                V_PRINTF("[WARNING] %s: Model ID %s not found in attributes database\n", __func__,
+                V_PRINTF("[WARNING] %s: Model ID %s not found in attributes database\n", func_name,
                          out_buf);
             }
 
             CFRelease(model_key);
         }
     } else {
-        V_PRINTF("[ERROR] %s: Root of plist is not a dictionary\n", __func__);
+        V_PRINTF("[ERROR] %s: Root of plist is not a dictionary\n", func_name);
     }
+}
+#endif
+
+void sys_get_model_name(char *out_buf, const size_t buf_size)
+{
+    /* At least one character plus the terminating NUL is required. */
+    if (!out_buf || buf_size < 2) {
+        V_PRINTF("[ERROR] %s: invalid arguments\n", __func__);
+        return;
+    }
+
+    size_t size = buf_size;
+    int sysctl_result = 0;
+
+    TF_PROFILE_SCOPE("sys.model.sysctl", sysctl_result = sys_read_model_id(out_buf, &size));
+    if (sysctl_result != 0) {
+        V_PRINTF("[ERROR] sysctlbyname(hw.model) failed: %s\n", strerror(errno));
+        snprintf(out_buf, buf_size, "Unknown Apple Device");
+        return;
+    }
+
+    /* Defensively guarantee NUL termination even if the kernel fills the buffer. */
+    out_buf[buf_size - 1] = '\0';
+
+#if MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_X_VERSION_10_9
+    const char *path = "/System/Library/PrivateFrameworks/ServerInformation.framework/"
+                       "Versions/A/Resources/en.lproj/SIMachineAttributes.plist";
+    const char *fallback_path = "/System/Library/PrivateFrameworks/ServerInformation.framework/"
+                                "Versions/A/Resources/English.lproj/SIMachineAttributes.plist";
+
+    /*
+     * Virtual Macs are normally absent from the physical model database.
+     * Check the raw file first so an entry added by Apple in a future release
+     * still wins over the early return.
+     */
+    if (strncmp(out_buf, "Virtual", sizeof("Virtual") - 1) == 0) {
+        bool has_entry = false;
+
+        TF_PROFILE_SCOPE("sys.model.presence",
+                         has_entry = plist_contains_key(path, out_buf) ||
+                                     plist_contains_key(fallback_path, out_buf));
+        if (!has_entry) {
+            return;
+        }
+    }
+
+    CFPropertyListRef plist = NULL;
+
+    TF_PROFILE_SCOPE("sys.model.plist",
+                     plist = sys_load_model_plist(path, fallback_path, __func__));
+
+    if (!plist) {
+        V_PRINTF("[ERROR] %s: SIMachineAttributes.plist not found or failed to parse\n", __func__);
+        return;
+    }
+
+    TF_PROFILE_SCOPE("sys.model.lookup",
+                     sys_model_lookup_marketing_name(plist, out_buf, buf_size, __func__));
 
     CFRelease(plist);
 #endif

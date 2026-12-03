@@ -5,11 +5,32 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include <sys/system_properties.h>
 
 #include "defs.h"
 #include "sys_utils.h"
+
+static bool str_contains_ci(const char *haystack, const char *needle)
+{
+    if (!haystack || !needle) {
+        return false;
+    }
+
+    size_t needle_len = strlen(needle);
+    if (needle_len == 0) {
+        return true;
+    }
+
+    for (const char *pos = haystack; *pos != '\0'; pos++) {
+        if (strncasecmp(pos, needle, needle_len) == 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 void sys_get_distro(char *out_buf, const size_t buf_size)
 {
@@ -56,9 +77,9 @@ void sys_get_model_name(char *out_buf, const size_t buf_size)
         snprintf(name_buf, sizeof(name_buf), "%s", fallback);
     }
 
-    bool brand_in_model = (strstr(model_buf, brand_buf) != NULL);
+    bool brand_in_model = str_contains_ci(model_buf, brand_buf);
     bool model_is_name = (strcmp(model_buf, name_buf) == 0);
-    bool brand_is_model = (strcmp(brand_buf, model_buf) == 0);
+    bool brand_is_model = (strcasecmp(brand_buf, model_buf) == 0);
 
     if (brand_is_model) {
         snprintf(out_buf, buf_size, "%s", model_buf);

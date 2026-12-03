@@ -80,6 +80,60 @@ static void test_valid_mount(void)
 
     entry.mnt_dir = "/mnt/data";
     TEST_CHECK(is_valid_mount(&entry));
+
+#ifndef __ANDROID__
+    entry.mnt_fsname = "overlay";
+    entry.mnt_dir = "/";
+    entry.mnt_type = "overlay";
+    TEST_CHECK(is_valid_mount(&entry));
+
+    entry.mnt_dir = "/mnt/overlay";
+    TEST_CHECK(!is_valid_mount(&entry));
+
+    entry.mnt_fsname = "rootfs";
+    entry.mnt_dir = "/";
+    entry.mnt_type = "rootfs";
+    TEST_CHECK(!is_valid_mount(&entry));
+#endif
+}
+
+static void test_mount_directory(void)
+{
+    char dir_template[] = "/tmp/textfetch-mount-XXXXXX";
+    char *dir_path = mkdtemp(dir_template);
+
+    TEST_CHECK(dir_path != NULL);
+    if (dir_path != NULL) {
+        TEST_CHECK(is_mount_directory(dir_path));
+        TEST_CHECK(rmdir(dir_path) == 0);
+    }
+
+    char *file_path = test_write_temp_file("mount\n");
+    TEST_CHECK(file_path != NULL);
+    if (file_path != NULL) {
+        TEST_CHECK(!is_mount_directory(file_path));
+        unlink(file_path);
+        free(file_path);
+    }
+
+    TEST_CHECK(!is_mount_directory("/nonexistent/textfetch-mount"));
+    TEST_CHECK(!is_mount_directory(NULL));
+}
+
+static void test_mount_dedup_set(void)
+{
+    string_set_t *seen = strset_create(4);
+    TEST_CHECK(seen != NULL);
+    if (!seen) {
+        return;
+    }
+
+    TEST_CHECK(!strset_contains(seen, "/dev/block/dm-5"));
+    TEST_CHECK(strset_add(seen, "/dev/block/dm-5"));
+    TEST_CHECK(strset_contains(seen, "/dev/block/dm-5"));
+    TEST_CHECK(!strset_add(seen, "/dev/block/dm-5"));
+
+    strset_destroy(seen);
 }
 
 static void test_print_disk(void)
@@ -208,6 +262,38 @@ static void test_meminfo_parsing(void)
 
     TEST_CHECK((flags & MEM_RAM) != 0);
     TEST_CHECK(mem.ram_used == 750ULL * BYTES_PER_KIB);
+    TEST_CHECK((flags & MEM_SWAP) == 0);
+    TEST_CHECK(mem.swap_size == 0);
+    TEST_CHECK(mem.swap_used == 0);
+
+    char no_swap[] = "MemTotal:       1000 kB\n"
+                     "MemFree:         100 kB\n"
+                     "Buffers:          50 kB\n"
+                     "Cached:          200 kB\n"
+                     "SReclaimable:     50 kB\n"
+                     "SwapTotal:         0 kB\n"
+                     "SwapFree:          0 kB\n";
+    memset(&mem, 0, sizeof(mem));
+    flags = 0;
+
+    fp = fmemopen(no_swap, strlen(no_swap), "r");
+    TEST_CHECK(fp != NULL);
+    if (fp) {
+        hw_parse_meminfo(fp, &mem, &flags);
+        fclose(fp);
+    }
+
+    TEST_CHECK((flags & MEM_SWAP) != 0);
+    TEST_CHECK(mem.swap_size == 0);
+    TEST_CHECK(mem.swap_used == 0);
+
+    test_capture_t capture = {0};
+    TEST_CHECK(test_capture_begin(&capture));
+    hw_print_mem_info((mem_flags_t)(flags & MEM_SWAP), &mem);
+    char *output = test_capture_end(&capture);
+    TEST_CHECK(output != NULL);
+    TEST_STR_EQ(output, "Swap: Unused\n");
+    free(output);
 }
 
 static void test_actual_memory(void)
@@ -239,6 +325,8 @@ static void test_actual_drives(void)
 int main(void)
 {
     test_valid_mount();
+    test_mount_directory();
+    test_mount_dedup_set();
     test_print_disk();
     test_print_memory();
     test_meminfo_parsing();

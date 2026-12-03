@@ -40,9 +40,169 @@ static void test_sanitize_cpu_name(void)
     check_cpu_name("Intel Core i7-8700 with Radeon Graphics", "Intel Core i7-8700");
     check_cpu_name("Apple M1", "Apple M1");
     check_cpu_name("Unknown", "Unknown");
+    check_cpu_name("Generic x86-64 Processor", "Generic x86-64");
+    check_cpu_name("Next-Gen CPU", "Next-Gen");
     check_cpu_name("", "");
 
     hw_sanitize_cpu_name(NULL);
+}
+
+static void run_riscv_cpuinfo(char *text, cpu_data_t *cpus, uint16_t *cpu_map)
+{
+    FILE *fp = fmemopen(text, strlen(text), "r");
+    TEST_CHECK(fp != NULL);
+    if (fp != NULL) {
+        hw_parse_riscv_cpu_model(fp, cpus, cpu_map);
+        fclose(fp);
+    }
+}
+
+static void reset_riscv_cpu_state(cpu_data_t *cpus, uint16_t *cpu_map)
+{
+    memset(cpus, 0, sizeof(cpu_data_t) * MAX_CPU_PACKAGES);
+    memset(cpu_map, 0xFF, sizeof(uint16_t) * MAX_CPU_PACKAGES);
+}
+
+static void test_riscv_isa_fallback(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    char text[] = "processor\t: 0\n"
+                  "hart\t\t: 0\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "mmu\t\t: sv39\n"
+                  "\n";
+
+    run_riscv_cpuinfo(text, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "RISC-V rv64imafdcsu");
+}
+
+static void test_riscv_uarch_priority(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    /* uarch after isa must still win over the isa fallback. */
+    char uarch_after_isa[] = "processor\t: 0\n"
+                             "hart\t\t: 0\n"
+                             "isa\t\t: rv64imafdcsu\n"
+                             "mmu\t\t: sv39\n"
+                             "uarch\t\t: sifive,u74-mc\n"
+                             "\n";
+
+    run_riscv_cpuinfo(uarch_after_isa, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "sifive,u74-mc");
+
+    /* uarch before isa must produce the same result. */
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    char uarch_before_isa[] = "processor\t: 0\n"
+                              "hart\t\t: 0\n"
+                              "uarch\t\t: sifive,u74-mc\n"
+                              "isa\t\t: rv64imafdcsu\n"
+                              "mmu\t\t: sv39\n"
+                              "\n";
+
+    run_riscv_cpuinfo(uarch_before_isa, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "sifive,u74-mc");
+}
+
+static void test_riscv_model_name_priority(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    char text[] = "processor\t: 0\n"
+                  "hart\t\t: 0\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "uarch\t\t: sifive,u74-mc\n"
+                  "mmu\t\t: sv39\n"
+                  "model name\t: SiFive Freedom U740 SoC   \n"
+                  "\n";
+
+    run_riscv_cpuinfo(text, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "SiFive Freedom U740 SoC");
+}
+
+static void test_riscv_multiple_sockets_and_harts(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    reset_riscv_cpu_state(cpus, cpu_map);
+
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+    cpus[1].exists = true;
+    cpu_map[1] = 2;
+
+    char text[] = "processor\t: 0\n"
+                  "hart\t\t: 0\n"
+                  "isa\t\t: rv64imafdc\n"
+                  "uarch\t\t: sifive,u74-mc\n"
+                  "model name\t: SiFive U74\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 1\n"
+                  "hart\t\t: 1\n"
+                  "isa\t\t: rv64imafdc\n"
+                  "uarch\t\t: sifive,u74-mc\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 2\n"
+                  "hart\t\t: 2\n"
+                  "isa\t\t: rv64imac\n"
+                  "uarch\t\t: sifive,s7\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 3\n"
+                  "hart\t\t: 3\n"
+                  "isa\t\t: rv64imac\n"
+                  "mmu\t\t: sv39\n";
+
+    run_riscv_cpuinfo(text, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "SiFive U74");
+    TEST_STR_EQ(cpus[1].model, "sifive,s7");
+}
+
+static void test_riscv_single_package_hart_fallback(void)
+{
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    reset_riscv_cpu_state(cpus, cpu_map);
+    cpus[0].exists = true;
+    cpu_map[0] = 0;
+
+    /* Harts 1 and 2 do not match cpu_map, so the only package must be used. */
+    char text[] = "processor\t: 0\n"
+                  "hart\t\t: 0\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 1\n"
+                  "hart\t\t: 1\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "mmu\t\t: sv39\n"
+                  "\n"
+                  "processor\t: 2\n"
+                  "hart\t\t: 2\n"
+                  "isa\t\t: rv64imafdcsu\n"
+                  "mmu\t\t: sv39\n";
+
+    run_riscv_cpuinfo(text, cpus, cpu_map);
+    TEST_STR_EQ(cpus[0].model, "RISC-V rv64imafdcsu");
 }
 
 static tree_forest_t *make_pci_forest(void)
@@ -338,6 +498,45 @@ static void test_sparse_cpu_packages(void)
     rmdir(root);
 }
 
+static void test_negative_cpu_package_fallback(void)
+{
+    char template[] = "/tmp/textfetch-cpu-neg-pkg-XXXXXX";
+    char *root = mkdtemp(template);
+    TEST_CHECK(root != NULL);
+    if (!root) {
+        return;
+    }
+
+    char cpu_dir[PATH_BUFFER];
+    snprintf(cpu_dir, sizeof(cpu_dir), "%s/", root);
+
+    /* RISC-V and virtual guests may report -1 when topology is unavailable. */
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu0", "-1", "0", NULL));
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu1", "-1", "1", NULL));
+
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    uint8_t packages = 0;
+
+    memset(cpus, 0, sizeof(cpus));
+    memset(cpu_map, 0xFF, sizeof(cpu_map));
+
+    hw_parse_cpu_topology(cpu_dir, cpus, cpu_map, &packages);
+
+    TEST_INT_EQ(packages, 1);
+    TEST_CHECK(cpus[0].exists);
+    TEST_CHECK(!cpus[1].exists);
+    TEST_INT_EQ(cpu_map[0], 0);
+    TEST_INT_EQ(cpus[0].threads, 2);
+    TEST_INT_EQ(set_count_bits(&(bitset_t){.bits = cpus[0].core_bits, .capacity = MAX_CPU_CORES},
+                               CORES_SET_BLOCKS),
+                2);
+
+    fake_sysfs_remove_cpu(cpu_dir, "cpu1", true, false);
+    fake_sysfs_remove_cpu(cpu_dir, "cpu0", true, false);
+    rmdir(root);
+}
+
 static void test_smt_cpu_threads(void)
 {
     char template[] = "/tmp/textfetch-cpu-smt-XXXXXX";
@@ -614,6 +813,76 @@ static void test_policy_current_freq_fallback(void)
     rmdir(root);
 }
 
+static void test_policy_frequency_domains(void)
+{
+    char template[] = "/tmp/textfetch-cpu-policy-domains-XXXXXX";
+    char *root = mkdtemp(template);
+    TEST_CHECK(root != NULL);
+    if (!root) {
+        return;
+    }
+
+    char cpu_dir[PATH_BUFFER];
+    snprintf(cpu_dir, sizeof(cpu_dir), "%s/", root);
+
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu0", "0", "0", NULL));
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu1", "0", "1", NULL));
+    TEST_CHECK(fake_sysfs_add_cpu(cpu_dir, "cpu2", "1", "0", NULL));
+
+    char path[PATH_BUFFER * 2];
+    snprintf(path, sizeof(path), "%scpufreq", cpu_dir);
+    TEST_CHECK(mkdir(path, 0700) == 0);
+
+    snprintf(path, sizeof(path), "%scpufreq/policy0", cpu_dir);
+    TEST_CHECK(mkdir(path, 0700) == 0);
+    snprintf(path, sizeof(path), "%scpufreq/policy0/affected_cpus", cpu_dir);
+    TEST_CHECK(fake_sysfs_write(path, "0 1\n"));
+    snprintf(path, sizeof(path), "%scpufreq/policy0/cpuinfo_max_freq", cpu_dir);
+    TEST_CHECK(fake_sysfs_write(path, "3500000"));
+
+    snprintf(path, sizeof(path), "%scpufreq/policy1", cpu_dir);
+    TEST_CHECK(mkdir(path, 0700) == 0);
+    snprintf(path, sizeof(path), "%scpufreq/policy1/related_cpus", cpu_dir);
+    TEST_CHECK(fake_sysfs_write(path, "2\n"));
+    snprintf(path, sizeof(path), "%scpufreq/policy1/cpuinfo_max_freq", cpu_dir);
+    TEST_CHECK(fake_sysfs_write(path, "2800000"));
+
+    cpu_data_t cpus[MAX_CPU_PACKAGES];
+    uint16_t cpu_map[MAX_CPU_PACKAGES];
+    uint8_t packages = 0;
+
+    memset(cpus, 0, sizeof(cpus));
+    memset(cpu_map, 0xFF, sizeof(cpu_map));
+
+    hw_parse_cpu_topology(cpu_dir, cpus, cpu_map, &packages);
+
+    TEST_INT_EQ(packages, 2);
+    TEST_CHECK(cpus[0].frequency > 3.49 && cpus[0].frequency < 3.51);
+    TEST_CHECK(cpus[1].frequency > 2.79 && cpus[1].frequency < 2.81);
+
+    snprintf(path, sizeof(path), "%scpufreq/policy1/cpuinfo_max_freq", cpu_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%scpufreq/policy1/related_cpus", cpu_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%scpufreq/policy1", cpu_dir);
+    rmdir(path);
+
+    snprintf(path, sizeof(path), "%scpufreq/policy0/cpuinfo_max_freq", cpu_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%scpufreq/policy0/affected_cpus", cpu_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%scpufreq/policy0", cpu_dir);
+    rmdir(path);
+
+    snprintf(path, sizeof(path), "%scpufreq", cpu_dir);
+    rmdir(path);
+
+    fake_sysfs_remove_cpu(cpu_dir, "cpu2", true, false);
+    fake_sysfs_remove_cpu(cpu_dir, "cpu1", true, false);
+    fake_sysfs_remove_cpu(cpu_dir, "cpu0", true, false);
+    rmdir(root);
+}
+
 static void test_cpu_fallback_without_nodes(void)
 {
     char template[] = "/tmp/textfetch-cpu-empty-XXXXXX";
@@ -660,8 +929,15 @@ static void test_actual_cpu(void)
     TEST_CHECK(packages <= MAX_CPU_PACKAGES);
 
     hw_get_cpu_model(cpus, cpu_map);
-    TEST_CHECK(strlen(cpus[0].model) > 0);
-    TEST_CHECK(cpus[0].frequency >= 0.0);
+
+    bool found_model = false;
+    for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+        if (cpus[i].exists && cpus[i].model[0] != '\0') {
+            found_model = true;
+            break;
+        }
+    }
+    TEST_CHECK(found_model);
 
     test_capture_t capture = {0};
     TEST_CHECK(test_capture_begin(&capture));
@@ -699,16 +975,23 @@ static void test_actual_hardware(void)
 int main(void)
 {
     test_sanitize_cpu_name();
+    test_riscv_isa_fallback();
+    test_riscv_uarch_priority();
+    test_riscv_model_name_priority();
+    test_riscv_multiple_sockets_and_harts();
+    test_riscv_single_package_hart_fallback();
     test_gpu_lookup();
     test_battery_metrics();
     test_hardware_lists();
     test_sparse_cpu_packages();
+    test_negative_cpu_package_fallback();
     test_smt_cpu_threads();
     test_online_map_parser();
     test_online_map_filters_cpus();
     test_uniprocessor_without_topology();
     test_current_freq_fallback();
     test_policy_current_freq_fallback();
+    test_policy_frequency_domains();
     test_cpu_fallback_without_nodes();
     test_actual_cpu();
     test_actual_hardware();

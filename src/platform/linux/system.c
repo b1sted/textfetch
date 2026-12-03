@@ -133,6 +133,8 @@ void sys_get_distro(char *out_buf, const size_t buf_size)
         goto cleanup;
     }
 
+    out_buf[0] = '\0';
+
     char line[LINE_BUFFER] = {0};
     while (fgets(line, sizeof(line), fp)) {
         char *delim = strchr(line, '=');
@@ -168,6 +170,11 @@ void sys_get_distro(char *out_buf, const size_t buf_size)
 
     fclose(fp);
     fp = NULL;
+
+    if (out_buf[0] == '\0') {
+        snprintf(out_buf, buf_size, "%s %s", sys_data.sysname, sys_data.machine);
+        goto cleanup;
+    }
 
     size_t len = strlen(out_buf);
     snprintf(out_buf + len, buf_size - len, " %s", sys_data.machine);
@@ -219,11 +226,13 @@ void sys_get_model_name(char *out_buf, const size_t buf_size)
     hw_sanitize_vendor_name(vendor_buf, sizeof(vendor_buf));
     hw_remove_vendor_from_model(vendor_buf, name_buf);
 
-    if (is_family_value_garbage) {
-        snprintf(out_buf, buf_size, "%s %s", vendor_buf, name_buf);
+    if (is_family_value_garbage || family_buf[0] == '\0' ||
+        hw_contains_case_insensitive(name_buf, family_buf)) {
+        snprintf(out_buf, buf_size, "%s%s%s", vendor_buf,
+                 (vendor_buf[0] != '\0' && name_buf[0] != '\0') ? " " : "", name_buf);
     } else {
-        snprintf(out_buf, buf_size, "%s %s %s", vendor_buf,
-                 hw_contains_case_insensitive(name_buf, family_buf) ? "" : family_buf, name_buf);
+        snprintf(out_buf, buf_size, "%s%s%s%s%s", vendor_buf, (vendor_buf[0] != '\0') ? " " : "",
+                 family_buf, (name_buf[0] != '\0') ? " " : "", name_buf);
     }
 }
 
@@ -263,7 +272,7 @@ static void hw_sanitize_vendor_name(char *vendor_name, const size_t vendor_size)
         return;
     }
 
-    const char *vendor_pairs[][2] = LONGEST_VENDOR_NAMES;
+    const char *const vendor_pairs[][2] = LONGEST_VENDOR_NAMES;
     uint8_t vendor_pairs_count = sizeof(vendor_pairs) / sizeof(vendor_pairs[0]);
 
     const char *short_vendor_name =

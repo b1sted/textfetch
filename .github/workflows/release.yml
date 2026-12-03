@@ -25,7 +25,7 @@ jobs:
     uses: b1sted/ci/.github/workflows/c-release.yml@v1
     with:
       pkg_name: textfetch
-      bin_path: bin/textfetch
+      bin_path: build/bin/textfetch
       version_flag: "-V"
       homepage: https://github.com/b1sted/textfetch
       description: A minimal, fast system information tool for UNIX systems with no third-party dependencies.
@@ -34,6 +34,8 @@ jobs:
       gpg_fingerprint: "0DDA70A6A02167984707F0F7A8DE7BE6803A4BE2"
       homebrew_tap: b1sted/homebrew-tap
       packages_dispatch_repo: b1sted/packages.basted.dev
+      enable_cross_tests: true
+      cross_test_args: "-V"
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}

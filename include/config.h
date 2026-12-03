@@ -25,38 +25,11 @@
  * accepts VERSION=... as an override; the guard keeps the header usable when
  * the compiler has already been given -DAPP_VERSION. */
 #ifndef APP_VERSION
-#define APP_VERSION "1.2.3"
+#define APP_VERSION "1.3.0"
 #endif
 
 /* Global constant containing the compiled application version string. */
 extern const char cfg_version_string[];
-
-/**
- * Checks if force kibibytes (KiB) output is enabled.
- * @return true if the -k or --kibibytes flag was provided.
- */
-bool cfg_get_kib(void);
-
-/* Forces the application to use Kibibytes (KiB) for formatting memory sizes. */
-void cfg_set_kib(void);
-
-/**
- * Checks if force mebibytes (MiB) output is enabled.
- * @return true if the -m or --mebibytes flag was provided.
- */
-bool cfg_get_mib(void);
-
-/* Forces the application to use Mebibytes (MiB) for formatting memory sizes. */
-void cfg_set_mib(void);
-
-/**
- * Checks if force gibibytes (GiB) output is enabled.
- * @return true if the -g or --gibibytes flag was provided.
- */
-bool cfg_get_gib(void);
-
-/* Forces the application to use Gibibytes (GiB) for formatting memory sizes. */
-void cfg_set_gib(void);
 
 /**
  * Checks if verbose logging is enabled.

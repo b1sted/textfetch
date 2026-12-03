@@ -1,0 +1,1318 @@
+name: Linux RISC-V 64 Full Verification & Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: "Repository with textfetch source (owner/name)"
+        required: false
+        default: "b1sted/textfetch"
+        type: string
+      source_ref:
+        description: "Branch or tag to check out (empty = repository default)"
+        required: false
+        default: ""
+        type: string
+      baseline_ref:
+        description: "Git ref for the A/B baseline (empty = skip A/B)"
+        required: false
+        default: "v1.2.3"
+        type: string
+      ab_rounds:
+        description: "Alternating A/B rounds per target"
+        required: false
+        default: "60"
+        type: string
+      runner:
+        description: "RISC-V 64 runner label (hosted or self-hosted)"
+        required: false
+        default: "ubuntu-24.04-riscv"
+        type: string
+      run_tests:
+        description: "Build and run the unit test suite"
+        required: false
+        default: true
+        type: boolean
+      run_leaks:
+        description: "Build and run the ASan/UBSan suite"
+        required: false
+        default: true
+        type: boolean
+      run_variants:
+        description: "Benchmark compiler/linker build variants"
+        required: false
+        default: true
+        type: boolean
+      run_profile:
+        description: "Run per-phase, Massif, callgrind, and strace profiles"
+        required: false
+        default: true
+        type: boolean
+      run_perf:
+        description: "Run perf counters and a call-graph sample"
+        required: false
+        default: true
+        type: boolean
+      run_ab:
+        description: "Run the alternating A/B comparison"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: textfetch-linux-riscv64-full-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REPORT_DIR: results/linux-riscv64-full
+  BIN: build/bin/textfetch
+  RUN_TESTS: ${{ inputs.run_tests }}
+  RUN_LEAKS: ${{ inputs.run_leaks }}
+
+jobs:
+  riscv64-full:
+    name: riscv64-full
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04-riscv' }}
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout textfetch source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.source_repository || 'b1sted/textfetch' }}
+          ref: ${{ inputs.source_ref || '' }}
+          fetch-depth: 0
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+
+      - name: Host, kernel, ISA, cache, and toolchain info
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          {
+            echo "=== uname ==="
+            uname -a
+            echo "=== os-release ==="
+            cat /etc/os-release 2>/dev/null || true
+            echo "=== lscpu ==="
+            lscpu 2>/dev/null || true
+            echo "=== /proc/cpuinfo ==="
+            cat /proc/cpuinfo 2>/dev/null || true
+            echo "=== RISC-V ISA / features ==="
+            grep -m1 -E '^(isa|Features)' /proc/cpuinfo 2>/dev/null || true
+            echo "=== CPU count ==="
+            nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true
+            echo "=== online CPUs / topology ==="
+            cat /sys/devices/system/cpu/online 2>/dev/null || true
+            cat /sys/devices/system/cpu/present 2>/dev/null || true
+            echo "=== cache topology ==="
+            for cpu in /sys/devices/system/cpu/cpu[0-9]*; do
+              [ -d "$cpu/cache" ] || continue
+              for idx in "$cpu"/cache/index*; do
+                [ -d "$idx" ] || continue
+                echo "-- $(basename "$cpu")/$(basename "$idx") --"
+                for f in level type size coherency_line_size \
+                         ways_of_associativity number_of_sets shared_cpu_list; do
+                  [ -r "$idx/$f" ] && echo "$f: $(cat "$idx/$f")"
+                done
+              done
+              break
+            done
+            echo "=== cpufreq ==="
+            for p in /sys/devices/system/cpu/cpufreq/policy*; do
+              [ -d "$p" ] || continue
+              echo "$(basename "$p"): cpus=$(cat "$p/related_cpus" 2>/dev/null || true) min=$(cat "$p/cpuinfo_min_freq" 2>/dev/null || true) max=$(cat "$p/cpuinfo_max_freq" 2>/dev/null || true) gov=$(cat "$p/scaling_governor" 2>/dev/null || true)"
+            done
+            echo "=== THP / NUMA / swap / limits ==="
+            cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || echo "thp: unavailable"
+            cat /sys/devices/system/node/online 2>/dev/null || echo "numa: unavailable"
+            cat /proc/swaps 2>/dev/null || true
+            ulimit -a 2>/dev/null || true
+            echo "=== memory / storage ==="
+            free -h 2>/dev/null || true
+            df -hT 2>/dev/null || true
+            echo "=== kernel cmdline ==="
+            cat /proc/cmdline 2>/dev/null || true
+            echo "=== toolchain ==="
+            cc --version 2>/dev/null || true
+            clang --version 2>/dev/null | head -n 1 || true
+            make --version 2>/dev/null | head -n 1 || true
+            python3 --version 2>/dev/null || true
+            ld --version 2>/dev/null | head -n 1 || true
+            ldd --version 2>&1 | head -n 1 || true
+            getconf PAGESIZE 2>/dev/null || true
+            echo "=== source ==="
+            git rev-parse HEAD 2>/dev/null || true
+            git describe --tags --always 2>/dev/null || true
+          } | tee "$REPORT_DIR/host.txt"
+
+      - name: Install analysis tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3 file time jq bsdutils util-linux
+
+          # Optional tools. Their absence is recorded, not fatal.
+          for pkg in clang clang-tidy cppcheck clang-format valgrind strace; do
+            sudo apt-get install -y --no-install-recommends "$pkg" || true
+          done
+
+          # perf packaging differs between Ubuntu releases and architectures.
+          if ! command -v perf >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends linux-perf || true
+          fi
+          if ! command -v perf >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" || true
+          fi
+
+          {
+            echo "=== tool availability ==="
+            for tool in cc gcc clang make python3 file size readelf ldd \
+                        perf valgrind ms_print callgrind_annotate strace taskset \
+                        hyperfine /usr/bin/time clang-format cppcheck; do
+              if command -v "$tool" >/dev/null 2>&1; then
+                printf '%s: %s\n' "$tool" "$(command -v "$tool")"
+              else
+                printf '%s: missing\n' "$tool"
+              fi
+            done
+            echo "=== versions ==="
+            cc --version 2>/dev/null | head -n 1 || true
+            clang --version 2>/dev/null | head -n 1 || true
+            python3 --version 2>/dev/null || true
+            perf --version 2>/dev/null || true
+            valgrind --version 2>/dev/null || true
+          } | tee "$REPORT_DIR/tools.txt"
+
+      - name: Style, format, and static analysis
+        run: |
+          set -uo pipefail
+          style_rc=0
+          lint_rc=0
+
+          make style-check 2>&1 | tee "$REPORT_DIR/style-check.txt" || style_rc=1
+
+          # The repository is formatted with clang-format 18. Do not report a
+          # false failure when the distro ships a different major version.
+          clang_format_ok=0
+          if command -v clang-format >/dev/null 2>&1 &&
+             clang-format --version | grep -q 'version 18\.'; then
+            clang_format_ok=1
+          fi
+          if [ "$clang_format_ok" -eq 1 ]; then
+            make format-check 2>&1 | tee "$REPORT_DIR/format-check.txt" \
+              || style_rc=1
+          else
+            echo "clang-format 18 not available; skipping format-check" \
+              | tee "$REPORT_DIR/format-check.txt"
+          fi
+
+          if command -v clang-tidy >/dev/null 2>&1 ||
+             command -v cppcheck >/dev/null 2>&1; then
+            # `make lint` depends on format-check. If clang-format 18 is not
+            # available, neutralise only that dependency; clang-tidy and
+            # cppcheck still run and their status is recorded below.
+            # CI=false only lets the Makefile skip an unavailable analyzer;
+            # whichever analyzer is present still reports real failures.
+            if [ "$clang_format_ok" -eq 1 ]; then
+              CI=false make lint 2>&1 | tee "$REPORT_DIR/lint.txt" || lint_rc=1
+            else
+              CI=false make lint CLANG_FORMAT=true 2>&1 \
+                | tee "$REPORT_DIR/lint.txt" || lint_rc=1
+            fi
+            if [ "$lint_rc" -ne 0 ]; then
+              echo fail > "$REPORT_DIR/lint.status"
+            else
+              echo pass > "$REPORT_DIR/lint.status"
+            fi
+          else
+            echo "clang-tidy/cppcheck unavailable; lint skipped" \
+              | tee "$REPORT_DIR/lint.txt"
+            echo skip > "$REPORT_DIR/lint.status"
+          fi
+
+          if [ "$style_rc" -ne 0 ]; then
+            echo fail > "$REPORT_DIR/style.status"
+          else
+            echo pass > "$REPORT_DIR/style.status"
+          fi
+
+      - name: Release build, unit tests, and ASan/UBSan
+        run: |
+          set -uo pipefail
+          make clean
+          if ! make -j"$(nproc)" 2>&1 | tee "$REPORT_DIR/release-build.txt"; then
+            echo fail > "$REPORT_DIR/build.status"
+            exit 1
+          fi
+          echo pass > "$REPORT_DIR/build.status"
+          file "$BIN" | tee "$REPORT_DIR/file.txt"
+
+          if [ "${RUN_TESTS:-true}" = "true" ]; then
+            if make -j"$(nproc)" test 2>&1 | tee "$REPORT_DIR/test.txt"; then
+              echo pass > "$REPORT_DIR/test.status"
+            else
+              echo fail > "$REPORT_DIR/test.status"
+            fi
+          else
+            echo skip > "$REPORT_DIR/test.status"
+          fi
+
+          if [ "${RUN_LEAKS:-true}" = "true" ]; then
+            if make -j"$(nproc)" leaks 2>&1 | tee "$REPORT_DIR/leaks.txt"; then
+              echo pass > "$REPORT_DIR/leaks.status"
+            else
+              echo fail > "$REPORT_DIR/leaks.status"
+            fi
+          else
+            echo skip > "$REPORT_DIR/leaks.status"
+          fi
+
+      - name: CLI contract, output, units, and PTY checks
+        run: |
+          set -uo pipefail
+          LOG="$REPORT_DIR/cli-checks.txt"
+          : > "$LOG"
+          FAILS=0
+
+          record_fail() {
+            echo "FAIL: $*" | tee -a "$LOG"
+            FAILS=$((FAILS + 1))
+          }
+          record_note() {
+            echo "NOTE: $*" | tee -a "$LOG"
+          }
+
+          check_ok0() {
+            local rc=0
+            "$@" >/dev/null 2>"$REPORT_DIR/cli.err" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              record_fail "expected exit 0, got $rc: $*"
+              cat "$REPORT_DIR/cli.err" >> "$LOG"
+            fi
+          }
+
+          check_fail1() {
+            local rc=0
+            local out=""
+            out="$("$@" 2>"$REPORT_DIR/cli.err")" || rc=$?
+            if [ "$rc" -ne 1 ]; then
+              record_fail "expected exit 1, got $rc: $*"
+            fi
+            if [ -n "$out" ]; then
+              record_fail "stdout not empty on expected error: $*"
+            fi
+            if [ ! -s "$REPORT_DIR/cli.err" ]; then
+              record_fail "stderr empty on expected error: $*"
+            fi
+          }
+
+          "$BIN" -V | tee "$REPORT_DIR/version.txt"
+          grep -Eq '^textfetch v[0-9]+\.[0-9]+' "$REPORT_DIR/version.txt" ||
+            record_fail "-V does not start with 'textfetch v<version>'"
+          if ! grep -q "($(uname -m))" "$REPORT_DIR/version.txt"; then
+            record_fail "-V does not report the native machine '$(uname -m)'"
+          fi
+
+          "$BIN" --help > "$REPORT_DIR/help.txt" 2>&1
+          grep -q 'Usage:' "$REPORT_DIR/help.txt" ||
+            record_fail "--help does not contain Usage:"
+          for opt in --human-readable --kibibytes --mebibytes --gibibytes \
+                     --verbose --no-color --help --version; do
+            grep -q -- "$opt" "$REPORT_DIR/help.txt" ||
+              record_fail "--help does not document $opt"
+          done
+          check_ok0 "$BIN" --version
+          check_ok0 "$BIN" -h
+          check_ok0 "$BIN" -k
+          check_ok0 "$BIN" -m
+          check_ok0 "$BIN" -g
+          check_ok0 "$BIN" --no-color
+          check_fail1 "$BIN" --definitely-invalid
+
+          "$BIN" --no-color > "$REPORT_DIR/output.txt" 2> "$REPORT_DIR/output.err"
+          if [ ! -s "$REPORT_DIR/output.txt" ]; then
+            record_fail "--no-color produced empty stdout"
+          fi
+          if grep -q "$(printf '\033')" "$REPORT_DIR/output.txt"; then
+            record_fail "--no-color emitted ANSI escapes"
+          fi
+          if ! head -n 1 "$REPORT_DIR/output.txt" | grep -Eq '^[^@[:space:]]+@[^[:space:]]+$'; then
+            record_fail "first line is not user@host"
+          fi
+          if ! sed -n '2p' "$REPORT_DIR/output.txt" | grep -Eq '^[-]+$'; then
+            record_fail "second line is not the dashed separator"
+          fi
+          for field in OS Kernel Uptime Processes CPU RAM Swap; do
+            if ! grep -q "^$field: " "$REPORT_DIR/output.txt"; then
+              record_fail "required field missing: $field"
+            fi
+          done
+          for field in Device Locale Shell GPU Disk Battery; do
+            if ! grep -q "^$field" "$REPORT_DIR/output.txt"; then
+              record_note "optional field not exposed: $field"
+            fi
+          done
+          if ! grep -Eq '^RAM: .*%' "$REPORT_DIR/output.txt"; then
+            record_fail "RAM line does not contain a usage percentage"
+          fi
+
+          "$BIN" > "$REPORT_DIR/piped.txt" 2> "$REPORT_DIR/piped.err"
+          if grep -q "$(printf '\033')" "$REPORT_DIR/piped.txt"; then
+            record_fail "piped output emitted ANSI escapes"
+          fi
+
+          for unit in k m g; do
+            "$BIN" "-$unit" --no-color > "$REPORT_DIR/unit-$unit.txt" \
+              2> "$REPORT_DIR/unit-$unit.err" || record_fail "-$unit failed"
+          done
+          grep -Eq '^RAM: .*KiB' "$REPORT_DIR/unit-k.txt" ||
+            record_fail "-k did not produce KiB"
+          grep -Eq '^RAM: .*MiB' "$REPORT_DIR/unit-m.txt" ||
+            record_fail "-m did not produce MiB"
+          grep -Eq '^RAM: .*GiB' "$REPORT_DIR/unit-g.txt" ||
+            record_fail "-g did not produce GiB"
+
+          "$BIN" -v --no-color > "$REPORT_DIR/verbose.out" 2> "$REPORT_DIR/verbose.err"
+          if [ ! -s "$REPORT_DIR/verbose.out" ]; then
+            record_fail "-v produced empty stdout"
+          fi
+          if [ -s "$REPORT_DIR/verbose.err" ]; then
+            cat "$REPORT_DIR/verbose.err" >> "$LOG"
+          else
+            record_note "-v produced no diagnostics on this host"
+          fi
+
+          if command -v script >/dev/null 2>&1; then
+            script -q -e -c "$BIN" /dev/null > "$REPORT_DIR/tty_default.out" 2>&1 ||
+              record_fail "PTY default run failed"
+            script -q -e -c "$BIN --no-color" /dev/null > "$REPORT_DIR/tty_nocolor.out" 2>&1 ||
+              record_fail "PTY --no-color run failed"
+            script -q -e -c "NO_COLOR=1 $BIN" /dev/null > "$REPORT_DIR/tty_env_nocolor.out" 2>&1 ||
+              record_fail "PTY NO_COLOR=1 run failed"
+            script -q -e -c "NO_COLOR='' $BIN" /dev/null > "$REPORT_DIR/tty_env_empty.out" 2>&1 ||
+              record_fail "PTY NO_COLOR='' run failed"
+
+            if ! grep -q "$(printf '\033')" "$REPORT_DIR/tty_default.out"; then
+              record_fail "PTY default output has no ANSI escapes"
+            fi
+            if grep -q "$(printf '\033')" "$REPORT_DIR/tty_nocolor.out"; then
+              record_fail "--no-color emitted ANSI escapes in PTY"
+            fi
+            if grep -q "$(printf '\033')" "$REPORT_DIR/tty_env_nocolor.out"; then
+              record_fail "NO_COLOR=1 emitted ANSI escapes in PTY"
+            fi
+            if grep -q "$(printf '\033')" "$REPORT_DIR/tty_env_empty.out"; then
+              record_fail "NO_COLOR='' emitted ANSI escapes in PTY"
+            fi
+          else
+            record_note "script(1) is unavailable; PTY color checks skipped"
+          fi
+
+          rm -f "$REPORT_DIR"/tty_*.out "$REPORT_DIR"/unit-*.err \
+                "$REPORT_DIR"/piped.err "$REPORT_DIR"/output.err \
+                "$REPORT_DIR"/cli.err
+
+          if [ "$FAILS" -ne 0 ]; then
+            echo fail > "$REPORT_DIR/cli.status"
+            echo "CLI contract failed: $FAILS" | tee -a "$LOG"
+          else
+            echo pass > "$REPORT_DIR/cli.status"
+            echo "CLI contract: ALL OK" | tee -a "$LOG"
+          fi
+          exit 0
+
+      - name: Wall time, CPU time, and peak RSS benchmarks
+        run: |
+          set -euo pipefail
+          cat > "$REPORT_DIR/bench.py" <<'PY'
+          import json
+          import os
+          import statistics
+          import subprocess
+          import sys
+          import tempfile
+          import time
+
+          binary = os.path.abspath(sys.argv[1])
+          output = sys.argv[2]
+          rss_divisor = 1024.0 if sys.platform == "darwin" else 1.0
+          time_bin = "/usr/bin/time"
+
+
+          def peak_rss_kib(args, samples=5):
+              # os.wait4() reports the high-water mark of the whole process
+              # tree, so ru_maxrss includes this Python interpreter (~7.5 MiB).
+              # Measure the real textfetch peak RSS with GNU time instead.
+              if not (os.path.exists(time_bin) and os.access(time_bin, os.X_OK)):
+                  return []
+              values = []
+              for _ in range(samples):
+                  fd, path = tempfile.mkstemp(prefix="tf-rss-", suffix=".txt")
+                  os.close(fd)
+                  try:
+                      subprocess.run(
+                          [time_bin, "-f", "%M", "-o", path, binary] + args,
+                          stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,
+                          check=True,
+                      )
+                      with open(path, encoding="utf-8") as handle:
+                          for line in reversed(handle.read().splitlines()):
+                              line = line.strip()
+                              if line.isdigit():
+                                  values.append(float(line) / rss_divisor)
+                                  break
+                  except (OSError, subprocess.CalledProcessError):
+                      pass
+                  finally:
+                      try:
+                          os.unlink(path)
+                      except OSError:
+                          pass
+              return values
+
+
+          def measure(args, count, warmup=5):
+              walls = []
+              utime = []
+              stime = []
+              devnull = os.open(os.devnull, os.O_WRONLY)
+              try:
+                  for run in range(count + warmup):
+                      start = time.perf_counter()
+                      pid = os.fork()
+                      if pid == 0:
+                          os.dup2(devnull, 1)
+                          os.dup2(devnull, 2)
+                          os.execv(binary, [binary] + args)
+                      _, status, usage = os.wait4(pid, 0)
+                      code = os.waitstatus_to_exitcode(status)
+                      if code != 0:
+                          raise SystemExit(f"{binary} {' '.join(args)} exited with {code}")
+                      if run < warmup:
+                          continue
+                      walls.append((time.perf_counter() - start) * 1000.0)
+                      utime.append(usage.ru_utime * 1000.0)
+                      stime.append(usage.ru_stime * 1000.0)
+              finally:
+                  os.close(devnull)
+
+              rss = peak_rss_kib(args)
+              ordered = sorted(walls)
+              return {
+                  "runs": count,
+                  "warmup": warmup,
+                  "wall_ms_median": statistics.median(walls),
+                  "wall_ms_min": min(walls),
+                  "wall_ms_p90": ordered[int(0.9 * (len(ordered) - 1))],
+                  "wall_ms_max": max(walls),
+                  "wall_ms_stdev": statistics.pstdev(walls) if len(walls) > 1 else 0.0,
+                  "maxrss_kib_median": statistics.median(rss) if rss else None,
+                  "maxrss_kib_max": max(rss) if rss else None,
+                  "rss_source": time_bin + " -f %M" if rss else "unavailable",
+                  "utime_ms_median": statistics.median(utime),
+                  "stime_ms_median": statistics.median(stime),
+              }
+
+
+          data = {
+              "binary": binary,
+              "help": measure(["--help"], 30, 3),
+              "startup": measure(["-V"], 50, 5),
+              "full": measure(["--no-color"], 30, 5),
+              "verbose": measure(["--no-color", "-v"], 20, 3),
+          }
+          with open(output, "w", encoding="utf-8") as handle:
+              json.dump(data, handle, indent=2)
+              handle.write("\n")
+          print(json.dumps(data, indent=2))
+          PY
+
+          python3 "$REPORT_DIR/bench.py" "$BIN" "$REPORT_DIR/bench.json" \
+            | tee "$REPORT_DIR/bench.txt"
+
+          if [ -x /usr/bin/time ]; then
+            /usr/bin/time -v "$BIN" --no-color >/dev/null 2> "$REPORT_DIR/time.txt" || true
+            /usr/bin/time -v "$BIN" -V >/dev/null 2> "$REPORT_DIR/time-startup.txt" || true
+          else
+            echo "/usr/bin/time is unavailable" > "$REPORT_DIR/time.txt"
+          fi
+
+      - name: Per-phase latency profile
+        if: ${{ inputs.run_profile }}
+        run: |
+          set -euo pipefail
+          PROFILE_SRC="$(mktemp -d)"
+          git archive HEAD | tar -x -C "$PROFILE_SRC"
+          # Keep symbols and frame pointers: the release link normally strips
+          # the binary and perf needs an unwindable call graph.
+          make -C "$PROFILE_SRC" -j"$(nproc)" PROFILE=1 \
+            CFLAGS="-g -fno-omit-frame-pointer" RELEASE_LDFLAGS="" \
+            2>&1 | tee "$REPORT_DIR/profile-build.txt"
+          PROF_BIN="$PROFILE_SRC/build/bin/textfetch-profile"
+          if [ ! -x "$PROF_BIN" ]; then
+            echo "error: profiling binary not found" >&2
+            exit 1
+          fi
+          cp "$PROF_BIN" "$REPORT_DIR/textfetch-profile"
+
+          : > "$REPORT_DIR/profile-raw.txt"
+          for _ in $(seq 1 10); do
+            "$PROF_BIN" --no-color >/dev/null 2>> "$REPORT_DIR/profile-raw.txt" || true
+          done
+
+          python3 - "$REPORT_DIR/profile-raw.txt" <<'PY' | tee "$REPORT_DIR/profile-summary.txt"
+          import collections
+          import statistics
+          import sys
+
+          samples = collections.defaultdict(list)
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              for line in handle:
+                  parts = line.split()
+                  if len(parts) == 4 and parts[0] == "tf-profile" and parts[3] == "ms":
+                      try:
+                          samples[parts[1]].append(float(parts[2]))
+                      except ValueError:
+                          pass
+
+          rows = [
+              (label, statistics.median(values), min(values), max(values), len(values))
+              for label, values in samples.items()
+          ]
+          rows.sort(key=lambda row: row[1], reverse=True)
+          total = sum(row[1] for row in rows)
+
+          print(f"{'phase':<20}{'median':>10}{'min':>9}{'max':>9}{'share':>8}  (ms)")
+          for label, median, low, high, _count in rows:
+              share = (median / total * 100.0) if total else 0.0
+              print(f"{label:<20}{median:>10.3f}{low:>9.3f}{high:>9.3f}{share:>7.1f}%")
+          print(f"{'sum(medians)':<20}{total:>10.3f}")
+          PY
+
+      - name: perf counters and call-graph sample
+        if: ${{ inputs.run_perf }}
+        run: |
+          set -uo pipefail
+          PROF_BIN="$REPORT_DIR/textfetch-profile"
+          [ -x "$PROF_BIN" ] || PROF_BIN="$BIN"
+
+          if ! command -v perf >/dev/null 2>&1; then
+            echo "perf is unavailable" > "$REPORT_DIR/perf-note.txt"
+            exit 0
+          fi
+
+          if perf stat -e cycles true >/dev/null 2>&1; then
+            EVENTS="task-clock,cycles,instructions,branches,branch-misses,cache-references,cache-misses,page-faults"
+            echo "hardware counters available" > "$REPORT_DIR/perf-note.txt"
+          else
+            EVENTS="task-clock,page-faults,context-switches,cpu-migrations"
+            {
+              echo "hardware counters are not accessible (perf_event_paranoid or VM PMU)."
+              echo "Using software events only."
+              cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || true
+            } > "$REPORT_DIR/perf-note.txt"
+          fi
+
+          perf stat -r 3 -e "$EVENTS" -- "$BIN" --no-color \
+            >/dev/null 2> "$REPORT_DIR/perf-stat.txt" || true
+          perf stat -r 5 -e "$EVENTS" -- "$BIN" -V \
+            >/dev/null 2> "$REPORT_DIR/perf-stat-startup.txt" || true
+
+          perf record --call-graph fp -o "$REPORT_DIR/perf.data" -- \
+            "$PROF_BIN" --no-color >/dev/null 2> "$REPORT_DIR/perf-record.err" || true
+          if [ ! -f "$REPORT_DIR/perf.data" ]; then
+            # Some virtualized RISC-V hosts do not expose a hardware PMU.
+            # A software clock still gives a usable sampling profile.
+            perf record -e task-clock --call-graph fp \
+              -o "$REPORT_DIR/perf.data" -- \
+              "$PROF_BIN" --no-color >/dev/null 2> "$REPORT_DIR/perf-record.err" || true
+          fi
+          if [ -f "$REPORT_DIR/perf.data" ]; then
+            perf report --stdio --no-children -i "$REPORT_DIR/perf.data" \
+              > "$REPORT_DIR/perf-report.txt" 2>&1 || true
+          else
+            cat "$REPORT_DIR/perf-record.err" > "$REPORT_DIR/perf-report.txt" 2>/dev/null || true
+          fi
+
+      - name: Massif heap profile and strace syscall summary
+        if: ${{ inputs.run_profile }}
+        run: |
+          set -uo pipefail
+          PROF_BIN="$REPORT_DIR/textfetch-profile"
+          [ -x "$PROF_BIN" ] || PROF_BIN="$BIN"
+
+          if command -v valgrind >/dev/null 2>&1; then
+            if valgrind --tool=massif \
+                 --massif-out-file="$REPORT_DIR/massif.out" -- \
+                 "$PROF_BIN" --no-color >/dev/null 2> "$REPORT_DIR/massif.err"; then
+              if command -v ms_print >/dev/null 2>&1; then
+                ms_print "$REPORT_DIR/massif.out" > "$REPORT_DIR/massif.txt" 2>&1 || true
+              else
+                echo "ms_print is unavailable; raw Massif data is in massif.out" \
+                  > "$REPORT_DIR/massif.txt"
+              fi
+            else
+              echo "Massif run failed; see massif.err" > "$REPORT_DIR/massif.txt"
+            fi
+          else
+            echo "valgrind is unavailable" > "$REPORT_DIR/massif.txt"
+          fi
+
+          if command -v strace >/dev/null 2>&1; then
+            strace -c -f -o "$REPORT_DIR/strace-summary.txt" \
+              "$BIN" --no-color >/dev/null 2>&1 || true
+          else
+            echo "strace is unavailable" > "$REPORT_DIR/strace-summary.txt"
+          fi
+
+      - name: Build-variant benchmarks
+        if: ${{ inputs.run_variants }}
+        run: |
+          set -uo pipefail
+          cat > "$REPORT_DIR/measure_full.py" <<'PY'
+          import json
+          import os
+          import statistics
+          import subprocess
+          import sys
+          import tempfile
+          import time
+
+          report = sys.argv[1]
+          rounds = int(sys.argv[2])
+          warmup = int(sys.argv[3])
+          names = sys.argv[4:]
+          bins = [(name, os.path.join(report, f"textfetch-{name}")) for name in names]
+          if not bins:
+              raise SystemExit("no variants to benchmark")
+
+          time_bin = "/usr/bin/time"
+
+
+          def peak_rss_kib(path, samples=3):
+              # ru_maxrss from os.wait4() includes this Python process and
+              # overstates the real textfetch RSS. Use GNU time per variant.
+              if not (os.path.exists(time_bin) and os.access(time_bin, os.X_OK)):
+                  return []
+              values = []
+              for _ in range(samples):
+                  fd, tmp = tempfile.mkstemp(prefix="tf-rss-", suffix=".txt")
+                  os.close(fd)
+                  try:
+                      subprocess.run(
+                          [time_bin, "-f", "%M", "-o", tmp, path, "--no-color"],
+                          stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,
+                          check=True,
+                      )
+                      with open(tmp, encoding="utf-8") as handle:
+                          for line in reversed(handle.read().splitlines()):
+                              line = line.strip()
+                              if line.isdigit():
+                                  values.append(float(line))
+                                  break
+                  except (OSError, subprocess.CalledProcessError):
+                      pass
+                  finally:
+                      try:
+                          os.unlink(tmp)
+                      except OSError:
+                          pass
+              return values
+
+
+          samples = {name: [] for name, _ in bins}
+          utimes = {name: [] for name, _ in bins}
+          stimes = {name: [] for name, _ in bins}
+          devnull = os.open(os.devnull, os.O_WRONLY)
+          try:
+              for run in range(rounds + warmup):
+                  # Alternate the whole order each round so a drifting runner
+                  # does not systematically favour whichever variant is first.
+                  order = bins if run % 2 == 0 else list(reversed(bins))
+                  for name, path in order:
+                      start = time.perf_counter()
+                      pid = os.fork()
+                      if pid == 0:
+                          os.dup2(devnull, 1)
+                          os.dup2(devnull, 2)
+                          os.execv(path, [path, "--no-color"])
+                      _, status, usage = os.wait4(pid, 0)
+                      if os.waitstatus_to_exitcode(status) != 0:
+                          raise SystemExit(f"{path} exited with a failure")
+                      if run >= warmup:
+                          samples[name].append(
+                              (time.perf_counter() - start) * 1000.0
+                          )
+                          utimes[name].append(usage.ru_utime * 1000.0)
+                          stimes[name].append(usage.ru_stime * 1000.0)
+          finally:
+              os.close(devnull)
+
+          rows = []
+          for name, path in bins:
+              values = samples[name]
+              ordered = sorted(values)
+              rss = peak_rss_kib(path)
+              data = {
+                  "binary": path,
+                  "runs": rounds,
+                  "warmup": warmup,
+                  "wall_ms_median": statistics.median(values),
+                  "wall_ms_min": min(values),
+                  "wall_ms_p90": ordered[int(0.9 * (len(ordered) - 1))],
+                  "wall_ms_max": max(values),
+                  "maxrss_kib_median": statistics.median(rss) if rss else None,
+                  "maxrss_kib_max": max(rss) if rss else None,
+                  "rss_source": time_bin + " -f %M" if rss else "unavailable",
+                  "utime_ms_median": statistics.median(utimes[name]),
+                  "stime_ms_median": statistics.median(stimes[name]),
+              }
+              with open(
+                  os.path.join(report, f"bench-{name}.json"),
+                  "w",
+                  encoding="utf-8",
+              ) as handle:
+                  json.dump(data, handle, indent=2)
+                  handle.write("\n")
+              rows.append((name, data))
+
+          baseline_name = next(
+              (name for name, _ in rows if name == "default"), rows[0][0]
+          )
+          baseline = next(
+              data["wall_ms_median"] for name, data in rows
+              if name == baseline_name
+          )
+          print(
+              f"rounds={rounds}, warmup={warmup}, alternating round-robin "
+              f"over {len(rows)} variants"
+          )
+          print(
+              f"{'variant':<10}{'median':>10}{'min':>9}{'p90':>9}"
+              f"{'RSS KiB':>10}{'vs ' + baseline_name:>12}"
+          )
+          for name, data in rows:
+              delta = (data["wall_ms_median"] / baseline - 1.0) * 100.0
+              rss = data["maxrss_kib_median"]
+              rss_text = f"{rss:.0f}" if isinstance(rss, (int, float)) else "n/a"
+              print(
+                  f"{name:<10}{data['wall_ms_median']:>10.3f}"
+                  f"{data['wall_ms_min']:>9.3f}{data['wall_ms_p90']:>9.3f}"
+                  f"{rss_text:>10}{delta:>11.1f}%"
+              )
+          PY
+
+          VARIANT_ROOT="$(mktemp -d)"
+          : > "$REPORT_DIR/variants.txt"
+          rm -f "$REPORT_DIR"/bench-*.json "$REPORT_DIR"/ab-variants.txt
+          variants=(default o2 os lto noplt static)
+          if command -v clang >/dev/null 2>&1; then
+            variants+=(clang)
+          fi
+
+          for variant in "${variants[@]}"; do
+            dir="$VARIANT_ROOT/$variant"
+            mkdir -p "$dir"
+            git archive HEAD | tar -x -C "$dir"
+            echo "=== variant: $variant ===" | tee -a "$REPORT_DIR/variants.txt"
+
+            # On RISC-V GCC, -fno-plt is a no-op and yields a byte-identical
+            # default binary, so benchmarking it only adds noise.
+            if [ "$variant" = "noplt" ] && [ "$(uname -m)" = "riscv64" ]; then
+              echo "noplt: skipped on riscv64 (-fno-plt is a no-op)" \
+                | tee -a "$REPORT_DIR/variants.txt"
+              continue
+            fi
+
+            args=(-j"$(nproc)")
+            case "$variant" in
+              default) ;;
+              o2) args+=(OPT=-O2) ;;
+              os) args+=(OPT=-Os) ;;
+              lto) args+=(CFLAGS=-flto) ;;
+              noplt) args+=(CFLAGS=-fno-plt) ;;
+              static) args+=(STATIC=1) ;;
+              clang) args+=(CC=clang) ;;
+            esac
+
+            make -C "$dir" clean >/dev/null 2>&1 || true
+            if ! make -C "$dir" "${args[@]}" \
+                 > "$REPORT_DIR/build-$variant.txt" 2>&1; then
+              echo "BUILD FAIL: $variant (see build-$variant.txt)" \
+                | tee -a "$REPORT_DIR/variants.txt"
+              continue
+            fi
+
+            cp "$dir/build/bin/textfetch" "$REPORT_DIR/textfetch-$variant"
+            {
+              echo "--- size: $variant ---"
+              file "$dir/build/bin/textfetch"
+              size "$dir/build/bin/textfetch" 2>/dev/null || true
+            } | tee -a "$REPORT_DIR/variants.txt"
+          done
+
+          default_sha=""
+          if [ -x "$REPORT_DIR/textfetch-default" ]; then
+            default_sha="$(
+              sha256sum "$REPORT_DIR/textfetch-default" | awk '{print $1}'
+            )"
+          fi
+
+          bench_variants=()
+          for variant in "${variants[@]}"; do
+            bin="$REPORT_DIR/textfetch-$variant"
+            [ -x "$bin" ] || continue
+            sha="$(sha256sum "$bin" | awk '{print $1}')"
+            echo "sha256 $variant: $sha" | tee -a "$REPORT_DIR/variants.txt"
+            if [ "$variant" != "default" ] && [ -n "$default_sha" ] &&
+               [ "$sha" = "$default_sha" ]; then
+              echo "$variant: identical to default (skipped)" \
+                | tee -a "$REPORT_DIR/variants.txt"
+              continue
+            fi
+            bench_variants+=("$variant")
+          done
+
+          if [ "${#bench_variants[@]}" -eq 0 ]; then
+            echo "no build variants available for benchmarking" \
+              > "$REPORT_DIR/ab-variants.txt"
+          else
+            python3 "$REPORT_DIR/measure_full.py" "$REPORT_DIR" 50 10 \
+              "${bench_variants[@]}" | tee "$REPORT_DIR/ab-variants.txt"
+          fi
+
+      - name: Alternating A/B baseline comparison
+        if: ${{ inputs.run_ab }}
+        env:
+          BASELINE_REF: ${{ inputs.baseline_ref }}
+          AB_ROUNDS: ${{ inputs.ab_rounds || '60' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASELINE_REF:-}" ]; then
+            msg="baseline_ref is empty; A/B skipped"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            echo skip > "$REPORT_DIR/ab.status"
+            exit 0
+          fi
+          if ! git rev-parse --verify "${BASELINE_REF}^{commit}" >/dev/null 2>&1; then
+            msg="baseline ref not found: $BASELINE_REF; A/B skipped"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            echo skip > "$REPORT_DIR/ab.status"
+            exit 0
+          fi
+
+          BASE_SHA=$(git rev-parse --verify "${BASELINE_REF}^{commit}")
+          HEAD_SHA=$(git rev-parse HEAD)
+          if [ "$BASE_SHA" = "$HEAD_SHA" ]; then
+            msg="A/B skipped: baseline resolves to current commit"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            echo skip > "$REPORT_DIR/ab.status"
+            exit 0
+          fi
+
+          BASELINE_DIR="$(mktemp -d)"
+          if ! git archive "$BASELINE_REF" | tar -x -C "$BASELINE_DIR"; then
+            msg="cannot export baseline ref: $BASELINE_REF; A/B failed"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            echo fail > "$REPORT_DIR/ab.status"
+            exit 1
+          fi
+          if ! make -C "$BASELINE_DIR" -j"$(nproc)" \
+               > "$REPORT_DIR/ab-baseline-build.txt" 2>&1; then
+            msg="baseline build failed; A/B failed"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            echo fail > "$REPORT_DIR/ab.status"
+            exit 1
+          fi
+
+          BASELINE_BIN=""
+          if [ -x "$BASELINE_DIR/build/bin/textfetch" ]; then
+            BASELINE_BIN="$BASELINE_DIR/build/bin/textfetch"
+          elif [ -x "$BASELINE_DIR/bin/textfetch" ]; then
+            BASELINE_BIN="$BASELINE_DIR/bin/textfetch"
+          else
+            msg="baseline binary not found in build/bin or bin; A/B failed"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            echo fail > "$REPORT_DIR/ab.status"
+            exit 1
+          fi
+
+          if ! cp "$BASELINE_BIN" "$REPORT_DIR/ab-baseline" ||
+             ! cp "$BIN" "$REPORT_DIR/ab-current"; then
+            msg="cannot stage A/B binaries; A/B failed"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            echo fail > "$REPORT_DIR/ab.status"
+            exit 1
+          fi
+
+          if ! BASELINE_BIN_SHA="$(
+                 sha256sum "$REPORT_DIR/ab-baseline" | awk '{print $1}'
+               )" ||
+             ! CURRENT_BIN_SHA="$(
+                 sha256sum "$REPORT_DIR/ab-current" | awk '{print $1}'
+               )"; then
+            msg="cannot hash A/B binaries; A/B failed"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            echo fail > "$REPORT_DIR/ab.status"
+            exit 1
+          fi
+          if [ "$BASELINE_BIN_SHA" = "$CURRENT_BIN_SHA" ]; then
+            msg="A/B skipped: ab-baseline and ab-current binaries are identical (sha256 $BASELINE_BIN_SHA)"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+            printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+            echo skip > "$REPORT_DIR/ab.status"
+            exit 0
+          fi
+
+          if python3 - "$REPORT_DIR" "$AB_ROUNDS" <<'PY' | tee "$REPORT_DIR/ab.txt"
+          import os
+          import statistics
+          import sys
+          import time
+
+          report = sys.argv[1]
+          rounds = int(sys.argv[2])
+          bins = [
+              ("baseline", os.path.join(report, "ab-baseline")),
+              ("current", os.path.join(report, "ab-current")),
+          ]
+
+
+          def run_once(path, args, devnull):
+              start = time.perf_counter()
+              pid = os.fork()
+              if pid == 0:
+                  os.dup2(devnull, 1)
+                  os.dup2(devnull, 2)
+                  os.execv(path, [path] + args)
+              _, status, _ = os.wait4(pid, 0)
+              if os.waitstatus_to_exitcode(status) != 0:
+                  raise SystemExit(f"{path} {' '.join(args)} failed")
+              return (time.perf_counter() - start) * 1000.0
+
+
+          def measure(args, warmup=10):
+              samples = {name: [] for name, _ in bins}
+              devnull = os.open(os.devnull, os.O_WRONLY)
+              try:
+                  for run in range(rounds + warmup):
+                      order = bins if run % 2 == 0 else list(reversed(bins))
+                      for name, path in order:
+                          value = run_once(path, args, devnull)
+                          if run >= warmup:
+                              samples[name].append(value)
+              finally:
+                  os.close(devnull)
+              return samples
+
+
+          def stats(values):
+              ordered = sorted(values)
+              return (
+                  statistics.median(values),
+                  min(values),
+                  ordered[int(0.9 * (len(ordered) - 1))],
+              )
+
+
+          print(f"rounds={rounds}, warmup=10, alternating order")
+          for label, args in (
+              ("startup", ["-V"]),
+              ("help", ["--help"]),
+              ("full", ["--no-color"]),
+          ):
+              samples = measure(args)
+              base = stats(samples["baseline"])
+              curr = stats(samples["current"])
+              delta_median = (curr[0] / base[0] - 1.0) * 100.0
+              delta_p90 = (curr[2] / base[2] - 1.0) * 100.0
+              print(f"{label}:")
+              print(f"  baseline median={base[0]:.3f} ms min={base[1]:.3f} p90={base[2]:.3f}")
+              print(f"  current  median={curr[0]:.3f} ms min={curr[1]:.3f} p90={curr[2]:.3f}")
+              print(f"  delta    median={delta_median:+.2f}% p90={delta_p90:+.2f}%")
+          PY
+          then
+            echo pass > "$REPORT_DIR/ab.status"
+          else
+            echo fail > "$REPORT_DIR/ab.status"
+            exit 1
+          fi
+
+          # Per-phase A/B. Reuse the current profile binary when the profile
+          # step produced one; otherwise build it here. This section is
+          # optional for old baselines, so its failures must not abort the
+          # main A/B status.
+          CURRENT_PROFILE="$REPORT_DIR/textfetch-profile"
+          if [ ! -x "$CURRENT_PROFILE" ]; then
+            CURRENT_PROFILE_DIR="$(mktemp -d)"
+            if ! git archive HEAD | tar -x -C "$CURRENT_PROFILE_DIR"; then
+              echo "cannot export current profile source; phase A/B skipped" \
+                > "$REPORT_DIR/ab-phases.txt"
+              exit 0
+            fi
+            if make -C "$CURRENT_PROFILE_DIR" -j"$(nproc)" PROFILE=1 \
+                 CFLAGS="-g -fno-omit-frame-pointer" RELEASE_LDFLAGS="" \
+                 > "$REPORT_DIR/ab-current-profile-build.txt" 2>&1; then
+              CURRENT_PROFILE="$CURRENT_PROFILE_DIR/build/bin/textfetch-profile"
+            fi
+          fi
+
+          BASELINE_PROFILE_DIR="$(mktemp -d)"
+          if ! git archive "$BASELINE_REF" | tar -x -C "$BASELINE_PROFILE_DIR"; then
+            echo "cannot export baseline profile ref; phase A/B skipped" \
+              > "$REPORT_DIR/ab-phases.txt"
+            exit 0
+          fi
+          BASELINE_PROFILE=""
+          if ! make -C "$BASELINE_PROFILE_DIR" -j"$(nproc)" PROFILE=1 \
+               CFLAGS="-g -fno-omit-frame-pointer" RELEASE_LDFLAGS="" \
+               > "$REPORT_DIR/ab-baseline-profile-build.txt" 2>&1; then
+            echo "baseline profile build failed; phase A/B skipped" \
+              > "$REPORT_DIR/ab-phases.txt"
+            exit 0
+          fi
+          if [ -x "$BASELINE_PROFILE_DIR/build/bin/textfetch-profile" ]; then
+            BASELINE_PROFILE="$BASELINE_PROFILE_DIR/build/bin/textfetch-profile"
+          elif [ -x "$BASELINE_PROFILE_DIR/bin/textfetch-profile" ]; then
+            BASELINE_PROFILE="$BASELINE_PROFILE_DIR/bin/textfetch-profile"
+          fi
+          if [ ! -x "$CURRENT_PROFILE" ] || [ ! -x "$BASELINE_PROFILE" ]; then
+            echo "profile binary missing; phase A/B skipped" \
+              > "$REPORT_DIR/ab-phases.txt"
+            exit 0
+          fi
+
+          if ! python3 - "$BASELINE_PROFILE" "$CURRENT_PROFILE" \
+                   "$REPORT_DIR" <<'PY' | tee "$REPORT_DIR/ab-phases.txt"
+          import collections
+          import statistics
+          import subprocess
+          import sys
+
+          baseline_bin, current_bin, report = sys.argv[1], sys.argv[2], sys.argv[3]
+          runs = 10
+
+
+          def collect(binary):
+              samples = collections.defaultdict(list)
+              for _ in range(runs):
+                  proc = subprocess.run(
+                      [binary, "--no-color"],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.PIPE,
+                      text=True,
+                      check=True,
+                  )
+                  for line in proc.stderr.splitlines():
+                      parts = line.split()
+                      if len(parts) == 4 and parts[0] == "tf-profile" and parts[3] == "ms":
+                          try:
+                              samples[parts[1]].append(float(parts[2]))
+                          except ValueError:
+                              pass
+              return samples
+
+
+          baseline = collect(baseline_bin)
+          current = collect(current_bin)
+          labels = sorted(
+              set(baseline) | set(current),
+              key=lambda label: statistics.median(baseline.get(label, [0.0])),
+              reverse=True,
+          )
+          print(f"profile runs={runs} per binary")
+          print(f"{'phase':<18}{'baseline':>10}{'current':>10}{'delta':>9}")
+          for label in labels:
+              base_values = baseline.get(label, [])
+              curr_values = current.get(label, [])
+              base = statistics.median(base_values) if base_values else float("nan")
+              curr = statistics.median(curr_values) if curr_values else float("nan")
+              if base == base and curr == curr and base > 0:
+                  delta = (curr / base - 1.0) * 100.0
+                  print(f"{label:<18}{base:>10.3f}{curr:>10.3f}{delta:>8.1f}%")
+              else:
+                  print(f"{label:<18}{base:>10.3f}{curr:>10.3f}{'n/a':>9}")
+          PY
+          then
+            echo "phase A/B comparison failed" >> "$REPORT_DIR/ab-phases.txt"
+          fi
+
+      - name: Record skipped A/B
+        if: ${{ always() && !inputs.run_ab }}
+        run: |
+          set -euo pipefail
+          msg="run_ab is false; A/B skipped"
+          printf '%s\n' "$msg" > "$REPORT_DIR/ab.txt"
+          printf '%s\n' "$msg" > "$REPORT_DIR/ab-phases.txt"
+          echo skip > "$REPORT_DIR/ab.status"
+
+      - name: Resource footprint and stack-frame high-water marks
+        if: ${{ always() }}
+        run: |
+          set -uo pipefail
+
+          {
+            echo "=== file ==="
+            file "$BIN"
+            echo "=== bytes ==="
+            wc -c < "$BIN"
+            echo "=== size ==="
+            size "$BIN" 2>/dev/null || true
+            echo "=== size -A ==="
+            size -A "$BIN" 2>/dev/null || true
+            echo "=== ELF header ==="
+            readelf -h "$BIN" 2>/dev/null | sed -n '1,24p' || true
+          } > "$REPORT_DIR/size.txt"
+
+          ldd "$BIN" > "$REPORT_DIR/ldd.txt" 2>&1 || true
+
+          STACK_DIR="$(mktemp -d)"
+          git archive HEAD | tar -x -C "$STACK_DIR"
+          make -C "$STACK_DIR" clean >/dev/null 2>&1 || true
+          if make -C "$STACK_DIR" -j"$(nproc)" CFLAGS="-fstack-usage" \
+               > "$REPORT_DIR/stack-build.txt" 2>&1; then
+            find "$STACK_DIR/build" -type f -name '*.su' \
+              -exec cat {} + > "$REPORT_DIR/stack-raw.txt" 2>/dev/null || true
+            if [ -s "$REPORT_DIR/stack-raw.txt" ]; then
+              {
+                awk -F'\t' 'NF >= 2 {
+                    size = $2 + 0
+                    if (size > max) { max = size; where = $1 }
+                  }
+                  END { print "max_bytes=" max; print "max_frame=" where }' \
+                  "$REPORT_DIR/stack-raw.txt"
+                echo "--- top frames ---"
+                awk -F'\t' 'NF >= 2 { print $2 "\t" $1 }' "$REPORT_DIR/stack-raw.txt" |
+                  sort -rn | sed -n '1,25p'
+              } > "$REPORT_DIR/stack.txt"
+            else
+              echo "compiler produced no .su files" > "$REPORT_DIR/stack.txt"
+            fi
+          else
+            echo "stack-usage build failed; see stack-build.txt" \
+              > "$REPORT_DIR/stack.txt"
+          fi
+
+          python3 - "$REPORT_DIR" <<'PY' | tee "$REPORT_DIR/resource.txt"
+          import json
+          import os
+          import sys
+
+          report = sys.argv[1]
+          bench_path = os.path.join(report, "bench.json")
+          if not os.path.exists(bench_path):
+              raise SystemExit("bench.json missing")
+
+          with open(bench_path, encoding="utf-8") as handle:
+              data = json.load(handle)
+
+          print(f"{'target':<10}{'runs':>6}{'median ms':>11}{'min ms':>9}"
+                f"{'p90 ms':>9}{'RSS KiB':>10}{'utime ms':>10}{'stime ms':>10}")
+          for target in ("startup", "help", "verbose", "full"):
+              row = data.get(target)
+              if not row:
+                  continue
+              rss = row.get("maxrss_kib_median")
+              rss_text = f"{rss:.0f}" if isinstance(rss, (int, float)) else "n/a"
+              print(
+                  f"{target:<10}{row['runs']:>6}{row['wall_ms_median']:>11.3f}"
+                  f"{row['wall_ms_min']:>9.3f}{row['wall_ms_p90']:>9.3f}"
+                  f"{rss_text:>10}"
+                  f"{row['utime_ms_median']:>10.3f}{row['stime_ms_median']:>10.3f}"
+              )
+          source = data.get("full", {}).get("rss_source")
+          if source:
+              print(f"RSS source: {source} (textfetch process, not the Python harness)")
+          PY
+
+      - name: Quality gate
+        if: always()
+        run: |
+          set -euo pipefail
+          failed=0
+          for status_file in style.status lint.status build.status test.status leaks.status cli.status ab.status; do
+            path="$REPORT_DIR/$status_file"
+            if [ ! -f "$path" ]; then
+              echo "::error::$status_file: missing"
+              failed=1
+              continue
+            fi
+            status="$(cat "$path")"
+            case "$status" in
+              pass|skip) ;;
+              *)
+                echo "::error::$status_file: $status"
+                failed=1
+                ;;
+            esac
+          done
+          exit "$failed"
+
+      - name: Publish summary
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "## textfetch RISC-V 64 full report"
+            for sec in \
+              "$REPORT_DIR/host.txt:Host, kernel, ISA, caches, and toolchain" \
+              "$REPORT_DIR/tools.txt:Analysis tools" \
+              "$REPORT_DIR/style-check.txt:Style check" \
+              "$REPORT_DIR/format-check.txt:clang-format 18 check" \
+              "$REPORT_DIR/lint.txt:clang-tidy / cppcheck" \
+              "$REPORT_DIR/output.txt:textfetch output" \
+              "$REPORT_DIR/cli-checks.txt:CLI contract & PTY checks" \
+              "$REPORT_DIR/test.txt:Unit tests" \
+              "$REPORT_DIR/leaks.txt:ASan/UBSan" \
+              "$REPORT_DIR/bench.txt:Wall time, CPU time, and peak RSS" \
+              "$REPORT_DIR/time.txt:/usr/bin/time -v (full)" \
+              "$REPORT_DIR/profile-summary.txt:Per-phase latency profile" \
+              "$REPORT_DIR/ab.txt:Alternating A/B" \
+              "$REPORT_DIR/ab-phases.txt:Per-phase A/B" \
+              "$REPORT_DIR/ab-variants.txt:Build variants" \
+              "$REPORT_DIR/variants.txt:Build variant details" \
+              "$REPORT_DIR/perf-stat.txt:perf stat (full)" \
+              "$REPORT_DIR/perf-stat-startup.txt:perf stat (startup)" \
+              "$REPORT_DIR/perf-report.txt:perf call-graph report" \
+              "$REPORT_DIR/massif.txt:Valgrind Massif" \
+              "$REPORT_DIR/strace-summary.txt:strace syscall summary" \
+              "$REPORT_DIR/resource.txt:Resource footprint" \
+              "$REPORT_DIR/stack.txt:Stack-frame high-water marks" \
+              "$REPORT_DIR/size.txt:Binary size and sections"; do
+              fpath="${sec%%:*}"
+              ftitle="${sec#*:}"
+              if [ -s "$fpath" ]; then
+                echo "### $ftitle"
+                echo '<details><summary>show</summary>'
+                echo ""
+                echo '```text'
+                sed -n '1,260p' "$fpath"
+                echo '```'
+                echo "</details>"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload RISC-V full report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: textfetch-linux-riscv64-full-${{ github.run_number }}
+          path: results/linux-riscv64-full/
+          if-no-files-found: ignore
+          retention-days: 30

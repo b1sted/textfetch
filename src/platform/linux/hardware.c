@@ -52,7 +52,7 @@
 
 /* Maximum supported limits for CPU discovery. */
 #define MAX_CPU_PACKAGES 16
-#define MAX_CPU_CORES 256
+#define MAX_CPU_CORES 1024
 
 /* Number of blocks needed for the CPU cores bitset. */
 #define CORES_SET_BLOCKS SET_SIZE(MAX_CPU_CORES)
@@ -74,6 +74,7 @@ typedef struct {
     uint32_t core_bits[CORES_SET_BLOCKS];
     uint32_t threads;
     bool exists;
+    bool frequency_from_policy;
 } cpu_data_t;
 
 /* Inclusive range of logical CPU IDs from the sysfs online map. */
@@ -156,6 +157,24 @@ static void hw_cpu_read_online_map(const char *cpu_dir, cpu_online_map_t *map);
  * @return true when at least one cpufreq policy directory exists.
  */
 static bool hw_cpu_has_cpufreq(const char *cpu_dir);
+
+/**
+ * Reads peak frequencies from cpufreq policy domains.
+ *
+ * When a policy covers multiple logical CPUs, reading it once avoids probing
+ * the same attributes for every CPU. Systems with one policy per CPU keep the
+ * cheaper per-core path.
+ *
+ * @param cpu_dir Base sysfs CPU directory to scan.
+ * @param cpus Array of CPU data structures to update.
+ * @param cpu_count Number of online CPUs, or zero when unknown.
+ * @return Number of policies that produced a usable frequency.
+ */
+static uint32_t hw_get_policy_frequencies(const char *cpu_dir, cpu_data_t *cpus,
+                                          const uint32_t cpu_count);
+
+/* Counts online CPUs represented by a parsed online map. */
+static uint32_t hw_cpu_online_count(const cpu_online_map_t *map);
 
 /**
  * Parses hardware properties of a single logical CPU core node.
@@ -270,6 +289,15 @@ static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
  */
 static void hw_arm_lookup_name(const tree_forest_t *arm_forest, char *out_buf,
                                const size_t buf_size);
+#elif defined(__riscv) || defined(TF_TEST)
+/**
+ * Parses the RISC-V CPU model name from an open cpuinfo stream.
+ *
+ * @param fp Pointer to the open /proc/cpuinfo file.
+ * @param cpus Array of CPU data structures to update.
+ * @param cpu_map Array mapping logical CPU IDs to physical sockets.
+ */
+static void hw_parse_riscv_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map);
 #endif
 
 /**
@@ -424,6 +452,10 @@ static void hw_parse_cpu_topology(const char *cpu_dir, cpu_data_t *cpus, uint16_
     hw_cpu_read_online_map(cpu_dir, &online_map);
     freq_available = hw_cpu_has_cpufreq(cpu_dir);
 
+    if (freq_available) {
+        hw_get_policy_frequencies(cpu_dir, cpus, hw_cpu_online_count(&online_map));
+    }
+
     DIR *dir = opendir(cpu_dir);
     if (!dir) {
         V_PRINTF("[ERROR] Failed to open sysfs CPU directory %s: %s\n", cpu_dir, strerror(errno));
@@ -541,6 +573,206 @@ static bool hw_cpu_has_cpufreq(const char *cpu_dir)
     return false;
 }
 
+/**
+ * Counts logical CPU nodes in a sysfs CPU directory.
+ *
+ * @param cpu_dir Base sysfs CPU directory to scan.
+ * @return Number of cpuN entries, or zero on failure.
+ */
+static uint32_t hw_count_cpu_nodes(const char *cpu_dir)
+{
+    DIR *dir = NULL;
+    uint32_t count = 0;
+
+    if (cpu_dir == NULL) {
+        return 0;
+    }
+
+    dir = opendir(cpu_dir);
+    if (dir == NULL) {
+        return 0;
+    }
+
+    struct dirent *entry = NULL;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strncmp(entry->d_name, "cpu", 3) == 0 && util_is_numeric_string(entry->d_name + 3)) {
+            count++;
+        }
+    }
+
+    if (closedir(dir) != 0) {
+        V_PRINTF("[ERROR] closedir %s failed: %s\n", cpu_dir, strerror(errno));
+    }
+
+    return count;
+}
+
+/**
+ * Counts online CPUs represented by a parsed online map.
+ *
+ * @param map Parsed online CPU map.
+ * @return Number of online CPUs, or zero when the map is unavailable.
+ */
+static uint32_t hw_cpu_online_count(const cpu_online_map_t *map)
+{
+    uint32_t count = 0;
+
+    if (map == NULL || !map->valid) {
+        return 0;
+    }
+
+    for (size_t i = 0; i < map->count; i++) {
+        count += map->ranges[i].last - map->ranges[i].first + 1;
+    }
+
+    return count;
+}
+
+static uint32_t hw_get_policy_frequencies(const char *cpu_dir, cpu_data_t *cpus,
+                                          const uint32_t cpu_count)
+{
+    char policy_root[PATH_BUFFER] = {0};
+    DIR *dir = NULL;
+    uint32_t applied = 0;
+    uint32_t policy_count = 0;
+    uint32_t total_cpus = cpu_count;
+
+    if (cpu_dir == NULL || cpus == NULL) {
+        return 0;
+    }
+
+    if (total_cpus == 0) {
+        total_cpus = hw_count_cpu_nodes(cpu_dir);
+    }
+
+    /*
+     * A policy named after the last CPU is a strong hint that policies are
+     * per-CPU. Skip the directory scan and keep the cheaper per-core path.
+     */
+    if (total_cpus > 0) {
+        char last_policy[PATH_BUFFER] = {0};
+
+        if ((snprintf(last_policy, sizeof(last_policy), "%scpufreq/policy%u", cpu_dir,
+                      total_cpus - 1) < (int)sizeof(last_policy) &&
+             util_is_file_exist(last_policy)) ||
+            (snprintf(last_policy, sizeof(last_policy), "%scpufreq/policy%u", cpu_dir, total_cpus) <
+                 (int)sizeof(last_policy) &&
+             util_is_file_exist(last_policy))) {
+            return 0;
+        }
+    }
+
+    if (snprintf(policy_root, sizeof(policy_root), "%scpufreq", cpu_dir) >=
+        (int)sizeof(policy_root)) {
+        return 0;
+    }
+
+    dir = opendir(policy_root);
+    if (dir == NULL) {
+        return 0;
+    }
+
+    struct dirent *entry = NULL;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strncmp(entry->d_name, "policy", 6) == 0 && util_is_numeric_string(entry->d_name + 6)) {
+            policy_count++;
+        }
+    }
+
+    /*
+     * One policy per CPU means the per-core path reads the same number of
+     * files without the extra affected_cpus and package lookups.
+     */
+    if (policy_count == 0 || policy_count >= total_cpus) {
+        if (closedir(dir) != 0) {
+            V_PRINTF("[ERROR] closedir %s failed: %s\n", policy_root, strerror(errno));
+        }
+        return 0;
+    }
+
+    rewinddir(dir);
+
+    while ((entry = readdir(dir)) != NULL) {
+        if (strncmp(entry->d_name, "policy", 6) != 0 ||
+            !util_is_numeric_string(entry->d_name + 6)) {
+            continue;
+        }
+
+        char policy_path[PATH_BUFFER] = {0};
+        char cpus_path[PATH_BUFFER] = {0};
+        char line[PATH_BUFFER] = {0};
+
+        if (snprintf(policy_path, sizeof(policy_path), "%s/%s", policy_root, entry->d_name) >=
+            (int)sizeof(policy_path)) {
+            continue;
+        }
+
+        if (snprintf(cpus_path, sizeof(cpus_path), "%s/affected_cpus", policy_path) >=
+                (int)sizeof(cpus_path) ||
+            !util_read_line(cpus_path, line, sizeof(line))) {
+            if (snprintf(cpus_path, sizeof(cpus_path), "%s/related_cpus", policy_path) >=
+                    (int)sizeof(cpus_path) ||
+                !util_read_line(cpus_path, line, sizeof(line))) {
+                continue;
+            }
+        }
+
+        errno = 0;
+        char *end = NULL;
+        unsigned long cpu_index = strtoul(line, &end, 10);
+        if (errno != 0 || end == line) {
+            continue;
+        }
+
+        char package_path[PATH_BUFFER] = {0};
+        int16_t package = 0;
+
+        if (snprintf(package_path, sizeof(package_path), "%scpu%lu/topology/physical_package_id",
+                     cpu_dir, cpu_index) >= (int)sizeof(package_path) ||
+            !util_read_int16(package_path, &package)) {
+            continue;
+        }
+
+        if (package == -1) {
+            package = 0;
+        } else if (package < -1 || package >= MAX_CPU_PACKAGES) {
+            continue;
+        }
+
+        uint32_t freq_khz = 0;
+        for (size_t i = 0; CPU_FREQ_FILES[i] != NULL; i++) {
+            char freq_path[PATH_BUFFER] = {0};
+
+            if (snprintf(freq_path, sizeof(freq_path), "%s/%s", policy_path, CPU_FREQ_FILES[i]) >=
+                (int)sizeof(freq_path)) {
+                continue;
+            }
+
+            if (util_read_uint32(freq_path, &freq_khz) && freq_khz > 0) {
+                break;
+            }
+            freq_khz = 0;
+        }
+
+        if (freq_khz == 0) {
+            continue;
+        }
+
+        double frequency = (double)freq_khz / KHZ_PER_GHZ;
+        if (frequency > cpus[package].frequency) {
+            cpus[package].frequency = frequency;
+        }
+        cpus[package].frequency_from_policy = true;
+        applied++;
+    }
+
+    if (closedir(dir) != 0) {
+        V_PRINTF("[ERROR] closedir %s failed: %s\n", policy_root, strerror(errno));
+    }
+
+    return applied;
+}
+
 static bool hw_cpu_is_online(const char *cpu_dir, const cpu_online_map_t *online_map,
                              const char *node_name)
 {
@@ -596,13 +828,21 @@ static void hw_cpu_process_core_node(const char *cpu_dir, const char *node_name,
 
     snprintf(full_path, sizeof(full_path), "%s%s/topology/physical_package_id", cpu_dir, node_name);
     if (!util_read_int16(full_path, &physical_package_id)) {
-        V_PRINTF("[WARNING] CPU %s: missing physical package ID, "
+        V_PRINTF("[INFO] CPU %s: missing physical package ID, "
                  "falling back to package 0\n",
                  node_name);
         physical_package_id = 0;
     }
 
-    if (physical_package_id < 0 || physical_package_id >= MAX_CPU_PACKAGES) {
+    /*
+     * Virtualized and RISC-V systems may expose -1 when no package topology
+     * is available. Treat that as the normal single-package fallback, but keep
+     * warning about values that cannot be represented by our arrays.
+     */
+    if (physical_package_id == -1) {
+        V_PRINTF("[INFO] CPU %s: physical package ID -1, falling back to package 0\n", node_name);
+        physical_package_id = 0;
+    } else if (physical_package_id < -1 || physical_package_id >= MAX_CPU_PACKAGES) {
         V_PRINTF("[WARNING] CPU %s: invalid physical package ID %" PRId16 ", "
                  "falling back to package 0\n",
                  node_name, physical_package_id);
@@ -613,7 +853,7 @@ static void hw_cpu_process_core_node(const char *cpu_dir, const char *node_name,
 
     uint16_t current_id = (uint16_t)strtoul(node_name + 3, NULL, 10);
     if (!util_read_uint16(full_path, &core_id)) {
-        V_PRINTF("[WARNING] CPU %s: missing core ID, using logical ID\n", node_name);
+        V_PRINTF("[INFO] CPU %s: missing core ID, using logical ID\n", node_name);
         core_id = current_id;
     }
 
@@ -630,7 +870,7 @@ static void hw_cpu_process_core_node(const char *cpu_dir, const char *node_name,
             core_id);
     cpus[physical_package_id].threads++;
 
-    if (freq_available) {
+    if (freq_available && !cpus[physical_package_id].frequency_from_policy) {
         hw_get_cpu_freq(cpu_dir, cpus, physical_package_id, node_name);
     }
 }
@@ -665,7 +905,7 @@ static void hw_cpu_apply_single_core_fallback(const char *cpu_dir, cpu_data_t *c
         *packages = 1;
     }
 
-    if (freq_available) {
+    if (freq_available && !cpus[0].frequency_from_policy) {
         hw_get_cpu_freq(cpu_dir, cpus, 0, "cpu0");
     }
 }
@@ -716,6 +956,8 @@ static void hw_get_cpu_freq(const char *cpu_dir, cpu_data_t *cpus, const int16_t
     }
 }
 
+#if defined(__i386__) || defined(__x86_64__) || defined(__arm__) || defined(__aarch64__) ||        \
+    defined(__riscv) || defined(TF_TEST)
 static bool hw_cpu_models_complete(const cpu_data_t *cpus)
 {
     bool found = false;
@@ -733,6 +975,7 @@ static bool hw_cpu_models_complete(const cpu_data_t *cpus)
 
     return found;
 }
+#endif
 
 static void hw_get_cpu_model(cpu_data_t *cpus, uint16_t *cpu_map)
 {
@@ -753,6 +996,11 @@ static void hw_get_cpu_model(cpu_data_t *cpus, uint16_t *cpu_map)
     hw_parse_x86_cpu_model(fp, cpus, cpu_map);
 #elif defined(__arm__) || defined(__aarch64__)
     hw_parse_arm_cpu_model(fp, cpus, cpu_map);
+#elif defined(__riscv)
+    hw_parse_riscv_cpu_model(fp, cpus, cpu_map);
+#else
+    (void)cpus;
+    (void)cpu_map;
 #endif
 
     fclose(fp);
@@ -804,7 +1052,9 @@ static void hw_parse_x86_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
         }
     }
 }
+#endif
 
+#if defined(__i386__) || defined(__x86_64__) || defined(TF_TEST)
 /**
  * Removes a standalone word and its adjacent separator from a CPU model string.
  *
@@ -874,13 +1124,16 @@ static void hw_sanitize_cpu_name(char *out_buf)
     }
 
     /* Fucking piece of shit that needs its own fucking line */
-    char *garbage_gen = strstr(out_buf, "Gen");
-    if (garbage_gen) {
-        char *space_after = strchr(garbage_gen, ' ');
-        if (space_after) {
-            space_after++;
+    char *garbage_gen = out_buf;
+    while ((garbage_gen = strstr(garbage_gen, "Gen")) != NULL) {
+        bool left_ok = (garbage_gen == out_buf) ||
+                       (garbage_gen[-1] == ' ' && isdigit((unsigned char)out_buf[0]));
+        if (left_ok && garbage_gen[3] == ' ') {
+            char *space_after = garbage_gen + 4;
             memmove(out_buf, space_after, strlen(space_after) + 1);
+            break;
         }
+        garbage_gen += 3;
     }
 
     const char *prefix_garbage[] = {"(R)", "(TM)", "(tm)", NULL};
@@ -919,12 +1172,46 @@ static void hw_sanitize_cpu_name(char *out_buf)
 #endif
 
 #if defined(__arm__) || defined(__aarch64__)
+static void hw_append_arm_model(char *dst, const size_t dst_size, const char *candidate)
+{
+    if (!dst || dst_size == 0 || !candidate || candidate[0] == '\0') {
+        return;
+    }
+
+    if (dst[0] == '\0') {
+        snprintf(dst, dst_size, "%s", candidate);
+        return;
+    }
+
+    if (strstr(dst, candidate) != NULL) {
+        return;
+    }
+
+    size_t used = strlen(dst);
+    if (used + 4 < dst_size) {
+        size_t avail = dst_size - used - 4;
+        snprintf(dst + used, dst_size - used, " + %.*s", (int)avail, candidate);
+    }
+}
+
 static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map)
 {
     tree_forest_t *arm_forest =
         util_parse_ids_buffer((const char *)arm_ids, arm_ids_len, ARM_IMPLEMENTERS);
     if (arm_forest == NULL) {
-        V_PRINTF("[WARNING] Failed to build an ARM forest. Using raw values\n");
+        V_PRINTF("[WARNING] Failed to parse embedded ARM CPU IDs; using raw values\n");
+    }
+
+    int8_t single_pkg = -1;
+    uint8_t pkg_count = 0;
+    for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+        if (cpus[i].exists) {
+            single_pkg = (int8_t)i;
+            pkg_count++;
+        }
+    }
+    if (pkg_count != 1) {
+        single_pkg = -1;
     }
 
     char arm_model[TINY_BUFFER] = {0};
@@ -949,18 +1236,21 @@ static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
 
         if (strncmp(key, "processor", 9) == 0) {
             arm_model[0] = '\0';
-            socket = -1;
-
-            for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
-                if (cpus[i].exists && cpu_map[i] == strtoul(value, NULL, 10)) {
-                    socket = (int8_t)i;
-                    break;
+            if (single_pkg >= 0) {
+                socket = single_pkg;
+            } else {
+                socket = -1;
+                for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+                    if (cpus[i].exists && cpu_map[i] == strtoul(value, NULL, 10)) {
+                        socket = (int8_t)i;
+                        break;
+                    }
                 }
             }
         }
 
         if (strncmp(key, "CPU implementer", 15) == 0) {
-            if (socket == -1 || cpus[socket].model[0] != '\0') {
+            if (socket == -1 || (single_pkg < 0 && cpus[socket].model[0] != '\0')) {
                 continue;
             }
 
@@ -968,7 +1258,7 @@ static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
         }
 
         if (strncmp(key, "CPU part", 8) == 0) {
-            if (socket == -1 || cpus[socket].model[0] != '\0') {
+            if (socket == -1 || (single_pkg < 0 && cpus[socket].model[0] != '\0')) {
                 continue;
             }
 
@@ -977,11 +1267,13 @@ static void hw_parse_arm_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map
                 snprintf(arm_model + used, sizeof(arm_model) - used, "%s", value);
             }
 
-            snprintf(cpus[socket].model, sizeof(cpus[socket].model), "%s", arm_model);
+            char candidate[MEDIUM_BUFFER] = {0};
+            snprintf(candidate, sizeof(candidate), "%s", arm_model);
 
-            hw_arm_lookup_name(arm_forest, cpus[socket].model, sizeof(cpus[socket].model));
+            hw_arm_lookup_name(arm_forest, candidate, sizeof(candidate));
+            hw_append_arm_model(cpus[socket].model, sizeof(cpus[socket].model), candidate);
 
-            if (hw_cpu_models_complete(cpus)) {
+            if (single_pkg < 0 && hw_cpu_models_complete(cpus)) {
                 break;
             }
         }
@@ -1022,6 +1314,176 @@ static void hw_arm_lookup_name(const tree_forest_t *arm_forest, char *out_buf,
 }
 #endif
 
+#if defined(__riscv) || defined(TF_TEST)
+/**
+ * Trims trailing whitespace from a RISC-V cpuinfo value.
+ *
+ * @param text String to trim in place.
+ */
+static void hw_riscv_trim(char *text)
+{
+    if (text == NULL) {
+        return;
+    }
+
+    size_t len = strlen(text);
+    while (len > 0 && isspace((unsigned char)text[len - 1]) != 0) {
+        text[--len] = '\0';
+    }
+}
+
+/**
+ * Commits one parsed RISC-V processor block to its package.
+ *
+ * The caller reads the whole block first, so model name and uarch always win
+ * over the isa fallback regardless of their line order in /proc/cpuinfo.
+ *
+ * @param cpus Array of CPU data structures to update.
+ * @param priorities Per-package priority of the model currently stored.
+ * @param socket Package index for the block, or -1 when it is unknown.
+ * @param model Parsed "model name" value, or an empty string.
+ * @param uarch Parsed "uarch" value, or an empty string.
+ * @param isa Parsed "isa" value, or an empty string.
+ */
+static void hw_riscv_apply_block(cpu_data_t *cpus, uint8_t *priorities, const int8_t socket,
+                                 const char *model, const char *uarch, const char *isa)
+{
+    if (cpus == NULL || priorities == NULL || socket < 0) {
+        return;
+    }
+
+    uint8_t index = (uint8_t)socket;
+    if (index >= MAX_CPU_PACKAGES || !cpus[index].exists) {
+        return;
+    }
+
+    const char *candidate = NULL;
+    uint8_t priority = 0;
+
+    if (model != NULL && model[0] != '\0') {
+        candidate = model;
+        priority = 3;
+    } else if (uarch != NULL && uarch[0] != '\0') {
+        candidate = uarch;
+        priority = 2;
+    } else if (isa != NULL && isa[0] != '\0') {
+        candidate = isa;
+        priority = 1;
+    }
+
+    if (candidate == NULL || priority <= priorities[index]) {
+        return;
+    }
+
+    if (priority == 1) {
+        snprintf(cpus[index].model, sizeof(cpus[index].model), "RISC-V %s", candidate);
+    } else {
+        snprintf(cpus[index].model, sizeof(cpus[index].model), "%s", candidate);
+    }
+
+    priorities[index] = priority;
+}
+
+static void hw_parse_riscv_cpu_model(FILE *fp, cpu_data_t *cpus, uint16_t *cpu_map)
+{
+    char line[LINE_BUFFER] = {0};
+    int8_t socket = -1;
+    int8_t single_pkg = -1;
+    uint8_t pkg_count = 0;
+    uint8_t priorities[MAX_CPU_PACKAGES] = {0};
+
+    if (fp == NULL || cpus == NULL || cpu_map == NULL) {
+        return;
+    }
+
+    for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+        if (cpus[i].exists) {
+            single_pkg = (int8_t)i;
+            pkg_count++;
+        }
+        if (cpus[i].model[0] != '\0') {
+            priorities[i] = 3;
+        }
+    }
+
+    if (pkg_count != 1) {
+        single_pkg = -1;
+    }
+
+    char block_model[MEDIUM_BUFFER] = {0};
+    char block_uarch[MEDIUM_BUFFER] = {0};
+    char block_isa[MEDIUM_BUFFER] = {0};
+
+    while (fgets(line, sizeof(line), fp)) {
+        if (line[0] == '\n') {
+            hw_riscv_apply_block(cpus, priorities, socket, block_model, block_uarch, block_isa);
+            block_model[0] = '\0';
+            block_uarch[0] = '\0';
+            block_isa[0] = '\0';
+            socket = -1;
+
+            if (hw_cpu_models_complete(cpus)) {
+                break;
+            }
+            continue;
+        }
+
+        char *delim = strchr(line, ':');
+        if (!delim) {
+            continue;
+        }
+
+        *delim = 0;
+        char *key = line;
+        char *value = delim + 1;
+
+        value[strcspn(value, "\n")] = 0;
+
+        if (value[0] == ' ') {
+            value++;
+        }
+
+        hw_riscv_trim(value);
+
+        if (strncmp(key, "processor", 9) == 0) {
+            hw_riscv_apply_block(cpus, priorities, socket, block_model, block_uarch, block_isa);
+            block_model[0] = '\0';
+            block_uarch[0] = '\0';
+            block_isa[0] = '\0';
+
+            unsigned long processor_id = strtoul(value, NULL, 10);
+            socket = -1;
+
+            if (single_pkg >= 0) {
+                socket = single_pkg;
+            } else {
+                for (uint8_t i = 0; i < MAX_CPU_PACKAGES; i++) {
+                    if (cpus[i].exists && cpu_map[i] == processor_id) {
+                        socket = (int8_t)i;
+                        break;
+                    }
+                }
+            }
+        } else if (strncmp(key, "model name", 10) == 0) {
+            if (socket >= 0) {
+                snprintf(block_model, sizeof(block_model), "%s", value);
+            }
+        } else if (strncmp(key, "uarch", 5) == 0) {
+            if (socket >= 0) {
+                snprintf(block_uarch, sizeof(block_uarch), "%s", value);
+            }
+        } else if (strncmp(key, "isa", 3) == 0) {
+            if (socket >= 0) {
+                snprintf(block_isa, sizeof(block_isa), "%s", value);
+            }
+        }
+    }
+
+    /* Close the last block when the file ends without a blank line. */
+    hw_riscv_apply_block(cpus, priorities, socket, block_model, block_uarch, block_isa);
+}
+#endif
+
 void hw_get_gpu_info(void)
 {
     gpu_node_t *gpu_list = NULL;
@@ -1055,13 +1517,13 @@ void hw_get_gpu_info(void)
     }
 
     if (!pci_path) {
-        V_PRINTF("[ERROR] Failed to find pci.ids file\n");
-    }
-
-    pci_forest = util_parse_ids_file_filtered(pci_path, MAX_GPUS, queries, query_count);
-
-    if (pci_forest == NULL) {
-        V_PRINTF("[WARNING] Failed to build a PCI forest. Using raw values\n");
+        V_PRINTF("[WARNING] pci.ids not found; using raw GPU PCI IDs\n");
+    } else {
+        V_PRINTF("[INFO] Resolving GPU names using %s\n", pci_path);
+        pci_forest = util_parse_ids_file_filtered(pci_path, MAX_GPUS, queries, query_count);
+        if (pci_forest == NULL) {
+            V_PRINTF("[WARNING] Failed to parse %s; using raw GPU PCI IDs\n", pci_path);
+        }
     }
 
     hw_gpu_lookup_names(info_buf, sizeof(info_buf), pci_forest, gpu_list);
@@ -1103,14 +1565,19 @@ static gpu_node_t *hw_get_all_gpus(void)
             continue;
         }
 
-        uint16_t vendor_id = 0, device_id = 0;
+        uint16_t vendor_id = 0;
+        uint16_t device_id = 0;
         char full_path[PATH_BUFFER] = {0};
 
         snprintf(full_path, sizeof(full_path), "%s%s/device/vendor", SYS_GPU_DIR, entry->d_name);
-        util_read_hex16(full_path, &vendor_id);
+        if (!util_read_hex16(full_path, &vendor_id)) {
+            continue;
+        }
 
         snprintf(full_path, sizeof(full_path), "%s%s/device/device", SYS_GPU_DIR, entry->d_name);
-        util_read_hex16(full_path, &device_id);
+        if (!util_read_hex16(full_path, &device_id)) {
+            continue;
+        }
 
         head = add_gpu(head, vendor_id, device_id);
     }
@@ -1219,8 +1686,13 @@ void hw_get_bat_info(void)
         }
 
         char info_buf[MEDIUM_BUFFER] = {0};
-        snprintf(info_buf, sizeof(info_buf), "%s%% (%s, Health: %s)", bat_info.capacity,
-                 (bat_info.status[0] == '\0') ? "Unknown" : bat_info.status, health);
+        if (bat_info.capacity[0] != '\0') {
+            snprintf(info_buf, sizeof(info_buf), "%s%% (%s, Health: %s)", bat_info.capacity,
+                     (bat_info.status[0] == '\0') ? "Unknown" : bat_info.status, health);
+        } else {
+            snprintf(info_buf, sizeof(info_buf), "Unknown (%s, Health: %s)",
+                     (bat_info.status[0] == '\0') ? "Unknown" : bat_info.status, health);
+        }
 
         ui_print_info(label_buf, info_buf);
     }

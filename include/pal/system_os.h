@@ -3,6 +3,7 @@
 #ifndef SYSTEM_OS_H
 #define SYSTEM_OS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -28,9 +29,11 @@ typedef struct {
     char machine[SYSINFO_BUFFER_SIZE];  /* Hardware arch */
 
     /* Dynamic stats (sysinfo on Linux, sysctl on macOS) */
-    uint64_t uptime;  /* Seconds since boot */
-    uint32_t procs;   /* Process count */
-    uint32_t threads; /* Total thread count, including process leaders */
+    uint64_t uptime;          /* Seconds since boot */
+    uint32_t procs;           /* Process count */
+    uint32_t threads;         /* Total thread count, including process leaders */
+    bool threads_system_wide; /* threads is a global task count, not procs' threads */
+    bool threads_saturated;   /* threads hit the 16-bit sysinfo limit; value is a lower bound */
 } sys_internal_data_t;
 
 /* Global system data instance accessible across platform modules. */

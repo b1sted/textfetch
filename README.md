@@ -39,7 +39,7 @@ A minimal, fast system information tool with no third-party dependencies. Design
 <p align="center">
   <img src=".github/assets/demo.png" alt="textfetch demo" width="600"/>
   <br>
-  <em>textfetch v1.2.3 on macOS</em>
+  <em>textfetch v1.3.0 on macOS</em>
 </p>
 <br>
 
@@ -81,16 +81,16 @@ Battery (L21M4PD6): 100% (Full, Health: Good)
 | `Device` | System or device model. Omitted when the platform exposes no model name. |
 | `Kernel` | Kernel release string. |
 | `Uptime` | Time elapsed since boot. |
-| `Processes` | Process count and total thread count reported by the kernel; the thread count is omitted when unavailable. |
+| `Processes` | Process count and total thread count reported by the kernel; the thread count is omitted when unavailable. When only system-wide data is available, a `Threads` line replaces it. |
 | `Shell` | Active interactive shell and version, resolved through the ancestor process chain. Falls back to `$SHELL` when no shell can be identified or queried. |
 | `Locale` | Active locale, preferring `LC_ALL`, `LC_CTYPE`, and `LANG`; on macOS CoreFoundation provides the graphical-session fallback. |
 | `CPU` | Model, physical cores (`C`), logical threads (`T`), and the highest available frequency. Missing topology or frequency details are omitted. |
 | `GPU` | GPU vendor and device name, with the PCI device ID on Linux. Linux names are resolved from `pci.ids`; the vendor falls back to `Generic GPU` when no matching entry is found. |
 | `RAM`, `Swap` | Used / total and percentage used. A system without swap shows `Unused`. |
-| `Disk (mount)` | Used / total, percentage used, and filesystem type. Each physical filesystem is shown once; pseudo, loop, FUSE, and EROFS mounts are skipped on Linux. |
+| `Disk (mount)` | Used / total, percentage used, and filesystem type. Each physical filesystem is shown once; pseudo, loop, FUSE, and EROFS mounts are skipped on Linux, and read-only/internal partitions are skipped on Android. |
 | `Battery (model)` | Charge percentage, power state, and health label. See [Battery health](#battery-health). |
 
-The `Processes` line includes the total number of threads in parentheses, so it is normally greater than or equal to the process count. If the two samples are inconsistent or the thread counter is unavailable, only the process count is shown. On Linux the thread total comes from the kernel task counter in `/proc/loadavg`; when that file is restricted (as on Android), the `sysinfo()` task counter is used instead. On macOS it is the sum of the thread counts reported for each process, with inaccessible processes contributing one thread as a lower bound.
+The `Processes` line includes the total number of threads in parentheses, so it is normally greater than or equal to the process count. If the two samples are inconsistent or the thread counter is unavailable, only the process count is shown. On Linux the thread total comes from the kernel task counter in `/proc/loadavg` (falling back to `sysinfo()` when `/proc` is unrestricted). On Android, `/proc` uses `hidepid` and `/proc/loadavg` is restricted for ordinary apps, so full counters are used only when they are actually readable, for example when `textfetch` runs as root or from an `adb shell`. Otherwise the partial process count is omitted and a separate `Threads` line reports the system-wide task total from `sysinfo()`. Since `sysinfo.procs` is a 16-bit field, a value at its limit is shown as `65535+` rather than as an exact count. On macOS it is the sum of the thread counts reported for each process, with inaccessible processes contributing one thread as a lower bound.
 
 Fields are omitted when the underlying platform API does not expose the data. Run with `--verbose` to print diagnostics explaining why a value could not be read.
 
@@ -196,13 +196,13 @@ Download the package for your distribution and architecture from the [GitHub Rel
 
 ```bash
 # Debian / Ubuntu
-sudo apt install ./textfetch_1.2.3_*.deb
+sudo apt install ./textfetch_1.3.0_*.deb
 
 # Fedora / RHEL / openSUSE
-sudo dnf install ./textfetch-1.2.3.*.rpm
+sudo dnf install ./textfetch-1.3.0.*.rpm
 
 # Arch Linux
-sudo pacman -U ./textfetch-1.2.3-*.pkg.tar.zst
+sudo pacman -U ./textfetch-1.3.0-*.pkg.tar.zst
 ```
 
 </details>
@@ -229,7 +229,7 @@ pkg install textfetch
 Termux release files use a `textfetch-termux_` filename prefix so they are not confused with the native Linux packages, while the installed package name is `textfetch`:
 
 ```bash
-pkg install ./textfetch-termux_1.2.3_*.deb
+pkg install ./textfetch-termux_1.3.0_*.deb
 ```
 
 </details>
@@ -275,6 +275,8 @@ Requires a C99 compiler with a POSIX.1-2008 environment, GNU `make`, and the pla
 make
 ```
 
+Build artifacts are written under `build/` (`build/bin/textfetch`, `build/obj/`), so the source tree stays clean.
+
 ### Install from source
 
 ```bash
@@ -291,10 +293,10 @@ make install DESTDIR=/tmp/package PREFIX=/usr
 ### Usage
 
 ```bash
-./bin/textfetch
+./build/bin/textfetch
 ```
 
-Run `./bin/textfetch --help` for the full option list:
+Run `./build/bin/textfetch --help` for the full option list:
 
 | Option | Description |
 | --- | --- |
@@ -312,8 +314,8 @@ Note that `-h` selects human-readable sizes; use `--help` (there is no short for
 `-V` prints the build version and machine architecture:
 
 ```bash
-./bin/textfetch -V
-# textfetch v1.2.3 (x86_64)
+./build/bin/textfetch -V
+# textfetch v1.3.0 (x86_64)
 ```
 
 Override the version at build time with `make VERSION=<version>`; release builds derive it from the Git tag.
@@ -328,10 +330,11 @@ Color is enabled only when standard output is a terminal. Set `NO_COLOR` to any 
 
 ### Testing
 
-The project ships with a self-contained test suite that runs under AddressSanitizer and UndefinedBehaviorSanitizer (leak detection is enabled on Linux; Apple's ASan runtime does not support it):
+The project ships with a self-contained test suite. `make test` builds and runs the regular test binaries; `make leaks` rebuilds the suite under AddressSanitizer and UndefinedBehaviorSanitizer (leak detection is enabled on Linux; Apple's ASan runtime does not support it) and also runs the main binary under the sanitizers:
 
 ```bash
 make test
+make leaks
 ```
 
 Static analysis and formatting checks are available through `clang-format`, `clang-tidy`, and `cppcheck`:
@@ -340,7 +343,7 @@ Static analysis and formatting checks are available through `clang-format`, `cla
 make lint
 ```
 
-`make lint` checks formatting first, then runs both static analyzers. The `Tests and Linters` GitHub Actions workflow runs `make test`, `make leaks`, and `make lint`.
+`make lint` runs the mechanical style checks, then formatting, and finally both static analyzers. Missing analyzers are skipped for local development but fail the build when `CI=true`. The `Tests and Linters` GitHub Actions workflow runs `make test`, `make leaks`, and `make lint`.
 
 ### ARM CPU ID database
 
@@ -354,7 +357,7 @@ make arm-ids-check
 
 `make validate-ids` checks the database format, ordering, and duplicates. `make arm-ids-check` fails when the checked-in header does not match the database. The `ARM IDs` workflow runs both checks for pull requests, while the `Refresh ARM IDs` workflow periodically imports missing parts from the Linux kernel's `arch/arm64/include/asm/cputype.h`, opening a pull request against `dev`.
 
-Additional developer targets include `make dev`, `make leaks`, `make arm-ids`, `make arm-ids-check`, `make validate-ids`, `make format`, `make format-check`, and `make clean`.
+Additional developer targets include `make dev` (strict `-Werror` debug build), `make leaks`, `make style-check`, `make arm-ids`, `make arm-ids-check`, `make validate-ids`, `make format`, `make format-check`, and `make clean`.
 
 ## License
 

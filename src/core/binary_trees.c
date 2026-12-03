@@ -197,8 +197,6 @@ tree_node_t *tree_find_root(const tree_forest_t *f, uint16_t target_id)
         }
     }
 
-    V_PRINTF("[NOTE] find_in_forest: Target Root ID 0x%04" PRIX16 " not found in forest.\n",
-             target_id);
     return NULL;
 }
 
