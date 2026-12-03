@@ -32,6 +32,51 @@ static void call_print_help(void) { ui_print_help("textfetch"); }
 
 static void call_print_version(void) { ui_print_version("1.2.3"); }
 
+static void call_defer_ordered(void)
+{
+    ui_defer_begin();
+    ui_print_info("CPU", "first");
+    ui_print_info("RAM", "second");
+    ui_defer_end();
+
+    ui_print_info("Shell", "bash");
+    ui_defer_flush();
+}
+
+static void call_defer_color(void)
+{
+    ui_defer_begin();
+    ui_print_info("CPU", "first");
+    ui_defer_end();
+    ui_defer_flush();
+}
+
+static void call_defer_repeated(void)
+{
+    ui_defer_begin();
+    ui_print_info("CPU", "one");
+    ui_defer_end();
+    ui_defer_flush();
+
+    ui_defer_begin();
+    ui_print_info("RAM", "two");
+    ui_defer_end();
+    ui_defer_flush();
+}
+
+static void call_defer_large(void)
+{
+    static char information[8192];
+
+    memset(information, 'x', 7000);
+    information[7000] = '\0';
+
+    ui_defer_begin();
+    ui_print_info("Label", information);
+    ui_defer_end();
+    ui_defer_flush();
+}
+
 static void test_print_info(void)
 {
     cfg_set_color(false);
@@ -124,6 +169,52 @@ static void test_color_output(void)
     free(output);
 }
 
+static void test_defer_order(void)
+{
+    cfg_set_color(false);
+
+    char *output = capture_void_call(call_defer_ordered);
+    TEST_CHECK(output != NULL);
+    TEST_STR_EQ(output, "Shell: bash\nCPU: first\nRAM: second\n");
+    free(output);
+}
+
+static void test_defer_color(void)
+{
+    cfg_set_color(true);
+
+    char *output = capture_void_call(call_defer_color);
+    TEST_CHECK(output != NULL);
+    TEST_STR_EQ(output, "\x1b[1mCPU\x1b[0m: first\n");
+    free(output);
+
+    cfg_set_color(false);
+}
+
+static void test_defer_repeated(void)
+{
+    cfg_set_color(false);
+
+    char *output = capture_void_call(call_defer_repeated);
+    TEST_CHECK(output != NULL);
+    TEST_STR_EQ(output, "CPU: one\nRAM: two\n");
+    free(output);
+}
+
+static void test_defer_large(void)
+{
+    cfg_set_color(false);
+
+    char *output = capture_void_call(call_defer_large);
+    TEST_CHECK(output != NULL);
+    if (output != NULL) {
+        TEST_CHECK(strlen(output) == 7 + 7000 + 1);
+        TEST_CHECK(strncmp(output, "Label: xxx", 10) == 0);
+        TEST_CHECK(output[strlen(output) - 1] == '\n');
+    }
+    free(output);
+}
+
 int main(void)
 {
     test_print_info();
@@ -131,6 +222,10 @@ int main(void)
     test_help();
     test_version();
     test_color_output();
+    test_defer_order();
+    test_defer_color();
+    test_defer_repeated();
+    test_defer_large();
 
     return test_finish("ui");
 }

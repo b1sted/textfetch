@@ -78,9 +78,12 @@ int main(int argc, char *argv[])
     TF_PROFILE_SCOPE("sys.header", sys_print_header());
     TF_PROFILE_SCOPE("sys.info", sys_print_info());
 
-    TF_PROFILE_SCOPE("term.info", term_print_info());
-
+    ui_defer_begin();
     TF_PROFILE_SCOPE("hw.info", hw_print_info());
+    ui_defer_end();
+
+    TF_PROFILE_SCOPE("term.info", term_print_info());
+    ui_defer_flush();
 
     return 0;
 }

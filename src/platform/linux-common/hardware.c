@@ -13,6 +13,7 @@
 
 #include <mntent.h>
 
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 
 #include "defs.h"
@@ -49,6 +50,17 @@
  * @return true if the mount point is a valid physical drive, false if it should be skipped.
  */
 static bool is_valid_mount(const struct mntent *ent);
+
+/**
+ * Checks whether a mount point is a directory rather than a single file.
+ *
+ * File bind-mounts such as /etc/hosts are not storage devices and must not be
+ * reported as disks.
+ *
+ * @param path Mount point path to inspect.
+ * @return true when the path exists and is a directory.
+ */
+static bool is_mount_directory(const char *path);
 
 /**
  * Formats and prints disk usage information for a specific mount point.
@@ -172,6 +184,10 @@ void hw_get_drives_info(void)
             continue;
         }
 
+        if (!is_mount_directory(mnt_entry->mnt_dir)) {
+            continue;
+        }
+
         if (strset_contains(outputted_partitions, mnt_entry->mnt_fsname)) {
             continue;
         }
@@ -247,11 +263,31 @@ static bool is_ignored_mount_point(const char *mnt_dir, const char *ignore)
     return strncmp(mnt_dir, ignore, len) == 0 && (mnt_dir[len] == '\0' || mnt_dir[len] == '/');
 }
 
-static bool is_valid_mount(const struct mntent *ent)
+static bool is_mount_directory(const char *path)
 {
-    if (strncmp(ent->mnt_fsname, "/dev/", 5) != 0) {
+    struct stat st = {0};
+
+    if (path == NULL) {
         return false;
     }
+
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool is_valid_mount(const struct mntent *ent)
+{
+    bool valid_source = strncmp(ent->mnt_fsname, "/dev/", 5) == 0;
+
+#ifndef __ANDROID__
+    if (!valid_source && strcmp(ent->mnt_dir, "/") == 0 && strcmp(ent->mnt_type, "overlay") == 0) {
+        valid_source = true;
+    }
+#endif
+
+    if (!valid_source) {
+        return false;
+    }
+
     if (strncmp(ent->mnt_fsname, "/dev/loop", 9) == 0) {
         return false;
     }

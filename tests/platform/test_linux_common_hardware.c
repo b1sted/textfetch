@@ -80,6 +80,44 @@ static void test_valid_mount(void)
 
     entry.mnt_dir = "/mnt/data";
     TEST_CHECK(is_valid_mount(&entry));
+
+#ifndef __ANDROID__
+    entry.mnt_fsname = "overlay";
+    entry.mnt_dir = "/";
+    entry.mnt_type = "overlay";
+    TEST_CHECK(is_valid_mount(&entry));
+
+    entry.mnt_dir = "/mnt/overlay";
+    TEST_CHECK(!is_valid_mount(&entry));
+
+    entry.mnt_fsname = "rootfs";
+    entry.mnt_dir = "/";
+    entry.mnt_type = "rootfs";
+    TEST_CHECK(!is_valid_mount(&entry));
+#endif
+}
+
+static void test_mount_directory(void)
+{
+    char dir_template[] = "/tmp/textfetch-mount-XXXXXX";
+    char *dir_path = mkdtemp(dir_template);
+
+    TEST_CHECK(dir_path != NULL);
+    if (dir_path != NULL) {
+        TEST_CHECK(is_mount_directory(dir_path));
+        TEST_CHECK(rmdir(dir_path) == 0);
+    }
+
+    char *file_path = test_write_temp_file("mount\n");
+    TEST_CHECK(file_path != NULL);
+    if (file_path != NULL) {
+        TEST_CHECK(!is_mount_directory(file_path));
+        unlink(file_path);
+        free(file_path);
+    }
+
+    TEST_CHECK(!is_mount_directory("/nonexistent/textfetch-mount"));
+    TEST_CHECK(!is_mount_directory(NULL));
 }
 
 static void test_mount_dedup_set(void)
@@ -287,6 +325,7 @@ static void test_actual_drives(void)
 int main(void)
 {
     test_valid_mount();
+    test_mount_directory();
     test_mount_dedup_set();
     test_print_disk();
     test_print_memory();
