@@ -267,7 +267,12 @@ static bool term_read_cmdline(const pid_t pid, char *out_name, const size_t name
         return false;
     }
 
-    snprintf(out_name, name_size, "%s", basename);
+    size_t name_len = strlen(basename);
+    if (name_len >= name_size) {
+        name_len = name_size - 1;
+    }
+    memcpy(out_name, basename, name_len);
+    out_name[name_len] = '\0';
 
     size_t offset = strlen(arg0) + 1;
     bool first_arg = true;

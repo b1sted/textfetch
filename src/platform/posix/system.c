@@ -108,6 +108,71 @@ static bool sys_passwd_name_uid(const char *name, uid_t *out_uid)
 }
 
 /**
+ * Looks up a user name in /etc/passwd by numeric UID.
+ *
+ * This local-only lookup lets static builds resolve local accounts without
+ * pulling in the NSS dlopen machinery used by getpwuid(). Directory-service
+ * users that exist only in NSS are reported as "not found".
+ *
+ * @param uid User ID to find.
+ * @param out_buf Destination for the user name.
+ * @param buf_size Capacity of @p out_buf.
+ * @return true when the UID exists in /etc/passwd and was copied.
+ */
+static bool sys_passwd_uid_name(uid_t uid, char *out_buf, size_t buf_size)
+{
+    FILE *fp = NULL;
+    char line[LINE_BUFFER] = {0};
+    bool found = false;
+
+    if (out_buf == NULL || buf_size == 0) {
+        return false;
+    }
+
+    out_buf[0] = '\0';
+
+    fp = fopen("/etc/passwd", "r");
+    if (fp == NULL) {
+        return false;
+    }
+
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        char *name_sep = strchr(line, ':');
+        if (name_sep == NULL) {
+            continue;
+        }
+
+        char *uid_start = strchr(name_sep + 1, ':');
+        if (uid_start == NULL) {
+            continue;
+        }
+        uid_start++;
+
+        errno = 0;
+        char *end = NULL;
+        uintmax_t value = strtoumax(uid_start, &end, 10);
+        if (errno != 0 || end == uid_start || *end != ':' || value != (uintmax_t)uid) {
+            continue;
+        }
+
+        size_t name_len = (size_t)(name_sep - line);
+        if (name_len >= buf_size) {
+            name_len = buf_size - 1;
+        }
+        memcpy(out_buf, line, name_len);
+        out_buf[name_len] = '\0';
+        found = (name_len > 0);
+        break;
+    }
+
+    if (fclose(fp) != 0) {
+        V_PRINTF("[ERROR] fclose /etc/passwd failed: %s\n", strerror(errno));
+    }
+
+    return found;
+}
+
+/**
  * Resolves the current user name from USER or LOGNAME without NSS.
  *
  * The environment is only consulted when the real and effective IDs match, so
@@ -159,15 +224,35 @@ void sys_get_identity(char *out_buf, const size_t buf_size)
         return;
     }
 
-    struct passwd *pwd = NULL;
     uid_t uid = geteuid();
 
     /*
      * Avoid an NSS lookup on the common path. USER/LOGNAME are cheap and are
-     * normally correct for interactive and non-sudo invocations; getpwuid()
-     * remains the source of truth when the IDs differ or the value is unsafe.
+     * normally correct for interactive and non-sudo invocations; the passwd
+     * lookup remains the source of truth when the IDs differ or the value is
+     * unsafe.
      */
     if (geteuid() == getuid() && sys_identity_from_env(out_buf, buf_size)) {
+        return;
+    }
+
+#ifdef TF_STATIC
+    /*
+     * Static glibc cannot safely dlopen NSS modules, so resolve local accounts
+     * directly and use a stable fallback for directory-service users.
+     */
+    if (sys_passwd_uid_name(uid, out_buf, buf_size)) {
+        return;
+    }
+
+    V_PRINTF("[WARNING] no /etc/passwd entry for UID %" PRIuMAX "; using \"unknown\"\n",
+             (uintmax_t)uid);
+    snprintf(out_buf, buf_size, "unknown");
+#else
+    struct passwd *pwd = NULL;
+
+    /* Prefer the local database, then fall back to NSS for directory users. */
+    if (sys_passwd_uid_name(uid, out_buf, buf_size)) {
         return;
     }
 
@@ -178,6 +263,7 @@ void sys_get_identity(char *out_buf, const size_t buf_size)
     }
 
     snprintf(out_buf, buf_size, "%s", pwd->pw_name);
+#endif
 }
 
 void sys_format_uptime(char *out_buf, const size_t buf_size)
