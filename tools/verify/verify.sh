@@ -235,7 +235,7 @@ run_smoke() {
     fi
     for opt in --human-readable --kibibytes --mebibytes --gibibytes \
                --verbose --no-color --help --version; do
-        if ! grep -q -- "$opt" "$report_dir/help.txt"; then
+        if ! grep -q -e "$opt" "$report_dir/help.txt"; then
             fail "--help does not document ${opt}"
         fi
     done
@@ -516,7 +516,7 @@ run_ab() {
         return 0
     fi
 
-    baseline_dir=$(mktemp -d)
+    baseline_dir=$(mktemp -d "${TMPDIR:-/tmp}/textfetch-ab.XXXXXX")
     # shellcheck disable=SC2329  # invoked by the EXIT trap below
     cleanup_baseline() {
         rm -rf "$baseline_dir"
