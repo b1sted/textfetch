@@ -23,3 +23,11 @@ jobs:
       enable_cross_tests: true
       bin_path: build/bin/textfetch
       cross_test_args: "-V"
+      enable_dev: true
+      enable_linux_arm64: true
+      enable_macos_intel: true
+      enable_macos_leaks: true
+      linux_apt_packages: util-linux bsdutils file
+      linux_verify_cmd: ./tools/verify/linux.sh smoke
+      macos_verify_cmd: ./tools/verify/macos.sh smoke
+      verify_artifacts_path: results
