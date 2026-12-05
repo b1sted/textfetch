@@ -120,7 +120,7 @@ Linux battery health is an estimate based on the capacity counters exposed by th
 `textfetch` natively supports the following architectures and operating systems out-of-the-box:
 
 - **macOS**: Intel (x86_64) on Mac OS X 10.7+ (legacy build) or 10.9+ (modern build), and Apple Silicon (ARM64) on macOS 11.0+.
-- **Linux**: x86_64, ARM64, ARMv7, and RISC-V 64. CI builds all four and runs native unit tests on x86_64 and ARM64; the full diagnostics workflow covers RISC-V 64.
+- **Linux**: x86_64, ARM64, ARMv7, and RISC-V 64. CI builds all four and runs native unit tests on x86_64, ARM64, and RISC-V 64.
 - **Android**: Termux (`aarch64`, `armv7`, and `x86_64`) and other Android ABIs supported by the NDK.
 - **IoT/Embedded**: Builds for the Luckfox Pico Mini; CI produces the binary but does not run tests.
 
@@ -349,7 +349,7 @@ make lint
 
 CI/CD is built on the reusable [`b1sted/ci`](https://github.com/b1sted/ci) workflows:
 
-- **`Tests and Linters`** (`.github/workflows/tests.yml`) runs the shared `c-ci.yml` pipeline. It builds and tests Linux amd64/ARM64 and macOS arm64/Intel natively, runs the strict `make dev` build, executes QEMU cross-tests for aarch64/armv7/riscv64, and runs the Linux and macOS sanitizer jobs. Project-specific smoke checks run through `tools/verify/linux.sh smoke` and `tools/verify/macos.sh smoke`, and their reports are uploaded as artifacts.
+- **`Tests and Linters`** (`.github/workflows/tests.yml`) runs the shared `c-ci.yml` pipeline. It builds and tests Linux amd64/ARM64/RISC-V 64 and macOS arm64/Intel natively, runs the strict `make dev` build, executes QEMU cross-tests for aarch64/armv7/riscv64, and runs the Linux and macOS sanitizer jobs. Project-specific smoke checks run through `tools/verify/linux.sh smoke` and `tools/verify/macos.sh smoke`, and their reports are uploaded as artifacts.
 - **`Full diagnostics`** (`.github/workflows/full-diagnostics.yml`) runs the shared `c-verify.yml` workflow on demand. It executes `tools/verify/linux.sh full` and `tools/verify/macos.sh full`, which cover a clean build, unit tests, ASan/UBSan, lint, the CLI contract, resource footprint, benchmarks, and an optional A/B comparison against a baseline git ref.
 - **`Release`** (`.github/workflows/release.yml`) reuses `c-release.yml` with every supported release target enabled. The shared pipeline builds the glibc 2.35 Linux baseline, Luckfox and Termux binaries, macOS arm64/Intel binaries, native packages, signed checksums, and attestations.
 

@@ -45,6 +45,7 @@ jobs:
       macos_verify_cmd: ./tools/verify/macos.sh smoke
       verify_artifacts_path: results
       ci_enable_linux_arm64: true
+      ci_enable_linux_riscv64: true
       ci_enable_macos_intel: true
 
       # Explicit release targets. Keeping every supported target enabled here
