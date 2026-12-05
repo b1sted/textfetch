@@ -34,8 +34,37 @@ jobs:
       gpg_fingerprint: "0DDA70A6A02167984707F0F7A8DE7BE6803A4BE2"
       homebrew_tap: b1sted/homebrew-tap
       packages_dispatch_repo: b1sted/packages.basted.dev
+
+      # Reuse the same verification gate as the test workflow.
       enable_cross_tests: true
       cross_test_args: "-V"
+      enable_dev: true
+      enable_macos_leaks: true
+      linux_apt_packages: util-linux bsdutils file
+      linux_verify_cmd: ./tools/verify/linux.sh smoke
+      macos_verify_cmd: ./tools/verify/macos.sh smoke
+      verify_artifacts_path: results
+      ci_enable_linux_arm64: true
+      ci_enable_macos_intel: true
+
+      # Explicit release targets. Keeping every supported target enabled here
+      # makes the intent visible and lets a future release disable one target
+      # without changing the shared workflow.
+      enable_linux_amd64: true
+      enable_linux_arm64: true
+      enable_linux_armv7: true
+      enable_linux_riscv64: true
+      enable_linux_static: true
+      enable_linux_dynamic: true
+      enable_luckfox: true
+      enable_termux: true
+      enable_macos_intel: true
+      enable_macos_intel_legacy: true
+      enable_macos_arm64: true
+      enable_linux_packages: true
+      enable_attestations: true
+      linux_container_image: ubuntu:22.04
+      nfpm_binary: dynamic
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
