@@ -102,7 +102,17 @@ int capture_start(capture_job_t *job, const char *command, const char *arg)
         spawn_status = posix_spawn_file_actions_addclose(&actions, pipefd[1]);
     }
 
-    char *argv[] = {(char *)command, (char *)arg, (char *)NULL};
+    /* posix_spawnp() predates const-correctness and does not modify argv.
+     * The strings stay const at every call site, so suppress the cast-qual
+     * warning for this compatibility boundary instead of copying them. */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-qual"
+#endif
+    char *argv[] = {(char *)command, (char *)arg, NULL};
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
     if (spawn_status == 0) {
         spawn_status = posix_spawnp(&pid, command, &actions, NULL, argv, environ);

@@ -279,7 +279,7 @@ static void sys_model_lookup_marketing_name(CFPropertyListRef plist, char *out_b
                         CFDictionaryGetValue(local_dict, CFSTR("marketingModel"));
 
                     if (marketing_name && CFGetTypeID(marketing_name) == CFStringGetTypeID()) {
-                        CFStringGetCString(marketing_name, out_buf, buf_size,
+                        CFStringGetCString(marketing_name, out_buf, (CFIndex)buf_size,
                                            kCFStringEncodingUTF8);
                     } else {
                         V_PRINTF("[WARNING] %s: 'marketingModel' key missing for %s\n", func_name,
