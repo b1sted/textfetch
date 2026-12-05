@@ -25,6 +25,7 @@ jobs:
       cross_test_args: "-V"
       enable_dev: true
       enable_linux_arm64: true
+      enable_linux_riscv64: true
       enable_macos_intel: true
       enable_macos_leaks: true
       linux_apt_packages: util-linux bsdutils file
