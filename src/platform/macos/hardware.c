@@ -831,16 +831,17 @@ static void hw_get_ram_info(mem_flags_t *flags, mem_info_t *mem)
         goto cleanup;
     }
 
-    int64_t wired = (int64_t)vm.wire_count * pg;
+    int64_t page_size = (int64_t)pg;
+    int64_t wired = (int64_t)vm.wire_count * page_size;
 
 #if MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_9
-    int64_t active = (int64_t)vm.active_count * pg;
-    int64_t inactive = (int64_t)vm.inactive_count * pg;
-    mem->ram_used = active + inactive + wired;
+    int64_t active = (int64_t)vm.active_count * page_size;
+    int64_t inactive = (int64_t)vm.inactive_count * page_size;
+    mem->ram_used = (uint64_t)(active + inactive + wired);
 #else
-    int64_t app = (int64_t)(vm.internal_page_count - vm.purgeable_count) * pg;
-    int64_t compressed = (int64_t)vm.compressor_page_count * pg;
-    mem->ram_used = app + wired + compressed;
+    int64_t app = ((int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count) * page_size;
+    int64_t compressed = (int64_t)vm.compressor_page_count * page_size;
+    mem->ram_used = (uint64_t)(app + wired + compressed);
 #endif
 
     /*
