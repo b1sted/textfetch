@@ -1,0 +1,87 @@
+name: Full diagnostics
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: "Git ref for the optional A/B baseline (empty = skip)"
+        required: false
+        default: "v1.3.0"
+        type: string
+      rounds:
+        description: "Benchmark rounds per target"
+        required: false
+        default: "10"
+        type: string
+      enable_linux_amd64:
+        description: "Run diagnostics on Linux amd64"
+        required: false
+        default: true
+        type: boolean
+      enable_linux_arm64:
+        description: "Run diagnostics on Linux arm64"
+        required: false
+        default: true
+        type: boolean
+      enable_linux_riscv64:
+        description: "Run diagnostics on Linux riscv64"
+        required: false
+        default: true
+        type: boolean
+      enable_macos_arm64:
+        description: "Run diagnostics on macOS arm64"
+        required: false
+        default: true
+        type: boolean
+      linux_amd64_runner:
+        description: "Runner label for Linux amd64"
+        required: false
+        default: "ubuntu-24.04"
+        type: string
+      linux_arm64_runner:
+        description: "Runner label for Linux arm64"
+        required: false
+        default: "ubuntu-24.04-arm"
+        type: string
+      linux_riscv64_runner:
+        description: "Runner label for Linux riscv64"
+        required: false
+        default: "ubuntu-24.04-riscv"
+        type: string
+      macos_arm64_runner:
+        description: "Runner label for macOS arm64"
+        required: false
+        default: "macos-15"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-diagnostics-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    uses: b1sted/ci/.github/workflows/c-verify.yml@v1
+    with:
+      enable_linux_amd64: ${{ inputs.enable_linux_amd64 }}
+      linux_amd64_runner: ${{ inputs.linux_amd64_runner }}
+      enable_linux_arm64: ${{ inputs.enable_linux_arm64 }}
+      linux_arm64_runner: ${{ inputs.linux_arm64_runner }}
+      enable_linux_riscv64: ${{ inputs.enable_linux_riscv64 }}
+      linux_riscv64_runner: ${{ inputs.linux_riscv64_runner }}
+      enable_macos_arm64: ${{ inputs.enable_macos_arm64 }}
+      macos_arm64_runner: ${{ inputs.macos_arm64_runner }}
+      linux_apt_packages: >-
+        build-essential python3 util-linux bsdutils file
+      linux_cmd: >-
+        ./tools/verify/linux.sh full
+        --baseline "${{ inputs.baseline_ref }}"
+        --rounds "${{ inputs.rounds }}"
+      macos_cmd: >-
+        ./tools/verify/macos.sh full
+        --baseline "${{ inputs.baseline_ref }}"
+        --rounds "${{ inputs.rounds }}"
+      results_path: results
+      timeout_minutes: 120
